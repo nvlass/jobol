@@ -762,7 +762,7 @@
     (when other (gen-stmts ctx other))
     (mark ctx end)))
 
-(defn- gen-display [ctx {:keys [items newline]}]
+(defn- gen-display [ctx {:keys [items newline string-only]}]
   (let [m (mv ctx)]
     (.visitTypeInsn m Opcodes/NEW SB)
     (insn ctx Opcodes/DUP)
@@ -771,12 +771,74 @@
       (emit-str ctx it :display)
       (.visitMethodInsn m Opcodes/INVOKEVIRTUAL SB "append" (str "(" STR ")L" SB ";") false))
     (.visitMethodInsn m Opcodes/INVOKEVIRTUAL SB "toString" (str "()" STR) false)
-    (push-bool ctx newline)
-    (rt ctx "display" (str "(" STR "Z)V"))))
+    (when-not string-only
+      (push-bool ctx newline)
+      (rt ctx "display" (str "(" STR "Z)V")))))
+
+;; ---------------------------------------------------------------- screen I/O
+
+(def ^:private screen-attr-bits
+  {"HIGHLIGHT" 1 "REVERSE-VIDEO" 2 "BLINK" 4 "UNDERLINE" 8 "BLANK SCREEN" 16 "ERASE EOL" 32
+   "ERASE EOS" 64 "BELL" 128 "BEEP" 128 "SECURE" 256 "NO-ECHO" 256 "PROMPT" 512 "UPDATE" 1024
+   "AUTO" 2048 "AUTO-SKIP" 2048 "BLANK LINE" 4096 "LOWLIGHT" 0})
+
+(defn- push-screen-int [ctx e default]
+  (if e
+    (do (emit-num ctx e) (rt ctx "toInt" (str "(" BD ")I")))
+    (push-int ctx default)))
+
+(defn- push-position
+  "Pushes (int line, int col); 0 means unchanged."
+  [ctx {:keys [at line col]}]
+  (if at
+    (let [digits (if (= :num (:t at))
+                   (count (re-seq #"[0-9]" (:v at)))
+                   (:size (data/resolve-data (:data ctx) at)))]
+      (push-screen-int ctx at 0) (push-bool ctx (> digits 4)) (rt ctx "atLine" "(IZ)I")
+      (push-screen-int ctx at 0) (push-bool ctx (> digits 4)) (rt ctx "atCol" "(IZ)I"))
+    (do (push-screen-int ctx line 0)
+        (push-screen-int ctx col 0))))
+
+(defn- push-attrs
+  "Pushes (int attrs, int fg, int bg)."
+  [ctx {:keys [attrs fg bg]}]
+  (push-int ctx (reduce + 0 (map screen-attr-bits (set attrs))))
+  (push-screen-int ctx fg -1)
+  (push-screen-int ctx bg -1))
+
+(defn- gen-display-at [ctx {:keys [items]}]
+  (doseq [{:keys [spec] :as item} items]
+    (gen-display ctx {:items (:items item) :newline nil :string-only true})
+    (push-position ctx spec)
+    (push-attrs ctx spec)
+    (rt ctx "displayAt" (str "(" STR "IIIII)V"))))
+
+(defn- accept-width
+  "Characters an ACCEPT AT field takes: the item's size, plus room for a sign and a decimal point."
+  [n k]
+  (if (= k :numeric)
+    (+ (:size n) (if (:signed n) 1 0) (if (pos? (or (:scale n) 0)) 1 0))
+    (:size n)))
+
+(defn- gen-accept-at [ctx {:keys [dst spec]}]
+  (let [n (emit-loc ctx dst)
+        k (field-kind n dst)]
+    (push-position ctx spec)
+    (push-int ctx (accept-width n k))
+    (push-attrs ctx spec)
+    (push-int ctx (int (first (or (:prompt spec) "_"))))
+    (if (= k :numeric)
+      (do (emit-num ctx dst)
+          (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL "java/math/BigDecimal" "toPlainString" (str "()" STR) false))
+      (emit-str ctx dst :move))
+    (rt ctx "acceptAt" (str "(IIIIIII" STR ")" STR))
+    (store-str ctx n k)))
 
 (defn- gen-stmt* [ctx s]
   (case (:op s)
     :display (gen-display ctx s)
+    :display-at (gen-display-at ctx s)
+    :accept-at (gen-accept-at ctx s)
     :accept (let [n (emit-loc ctx (:dst s))]
               (rt ctx "accept" (str "()" STR))
               (store-str ctx n (field-kind n (:dst s))))

@@ -21,6 +21,7 @@ clojure -M:jobol expand examples/copybooks.cbl     # source after COPY expansion
 clojure -M:jobol run prog.cbl -I copylib           # extra copybook directories (COBCPY also works)
 clojure -M:jobol run examples/payroll.cbl          # CALLs NET-PAY, compiled from examples/netpay.cbl on demand
 clojure -M:jobol run main.cbl sub1.cbl -L lib      # extra programs up front; -L: where CALL looks for NAME.cbl
+clojure -M:jobol run examples/menu.cbl             # full-screen DISPLAY/ACCEPT AT (in a terminal)
 clojure -M:test                                    # golden tests over examples/ + unit tests
 clojure -X:build build/uber                        # target/jobol.jar (compiler + runtime)
 ```
@@ -42,6 +43,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 - **Data:** levels 01–49, 77, 88 (multiple values, `THRU`), `PIC` X/A/9/S/V and numeric-edited, `VALUE`, `OCCURS` (nested), `REDEFINES`, `FILLER`, figurative constants. `USAGE` is parsed but every item is stored as DISPLAY.
 - **Verbs:** `DISPLAY [WITH NO ADVANCING]`, `ACCEPT`, `MOVE`, `INITIALIZE`, `SET … TO TRUE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` (all forms, `GIVING`, `REMAINDER`, `ROUNDED`), `COMPUTE` (with `**`), `IF/ELSE/END-IF` (or period-terminated), `EVALUATE` (subject or `TRUE`, `THRU`, stacked `WHEN`, `OTHER`), `PERFORM` (out-of-line / inline, `THRU`, `TIMES`, `UNTIL`, `VARYING`, `WITH TEST AFTER`), `GO TO`, `EXIT [PERFORM|PARAGRAPH|PROGRAM]`, `CONTINUE`, `STOP RUN`, `GOBACK`.
 - **Programs:** several programs per source file (`END PROGRAM`; nested programs are accepted but become ordinary separate programs). `CALL literal|identifier [USING [BY REFERENCE|CONTENT|VALUE] …] [ON EXCEPTION] [NOT ON EXCEPTION]`, `CANCEL`, `LINKAGE SECTION`, `PROCEDURE DIVISION USING`, `RETURN-CODE` (implicit `S9(4)` unless declared; it is also the process exit status). `BY VALUE` is passed like `BY CONTENT`. A called program keeps its WORKING-STORAGE between calls until `CANCEL`; `STOP RUN` anywhere ends the whole run.
+- **Screen:** `DISPLAY … AT LLCC|LLLCCC | [AT] LINE n COL[UMN] n` (several positioned items per statement) and `ACCEPT item AT …`, with `BLANK SCREEN`, `BLANK LINE`, `ERASE [EOL|EOS]`, `HIGHLIGHT`, `REVERSE-VIDEO`, `BLINK`, `UNDERLINE`, `BELL`, `FOREGROUND-COLOR`/`BACKGROUND-COLOR` 0–7, and for input `UPDATE`, `SECURE`, `PROMPT [char]`, `AUTO`. In a terminal this is ANSI output with field editing in raw mode (via `stty`); with redirected I/O it degrades to plain lines (`-Djobol.screen=ansi|line` forces either). From the REPL or tests a `VirtualScreen` records every screen (see below).
 - **Files:** `SELECT [OPTIONAL] … ASSIGN TO` literal / data-name / external name (`DD_name`, `dd_name` or `name` env var), `ORGANIZATION LINE SEQUENTIAL | [RECORD] SEQUENTIAL | RELATIVE | INDEXED`, `ACCESS MODE SEQUENTIAL | RANDOM | DYNAMIC`, `RECORD KEY`, `ALTERNATE RECORD KEY [WITH DUPLICATES]`, `RELATIVE KEY`, `FILE STATUS`; `FD` with multiple records; `OPEN INPUT/OUTPUT/EXTEND/I-O`, `READ [NEXT] [INTO] [KEY IS]`, `WRITE [FROM] [ADVANCING]`, `REWRITE`, `DELETE`, `START KEY =/>/>=`, `CLOSE`, with `AT END`/`INVALID KEY` and their `NOT` forms. `DECLARATIVES` with `USE AFTER ERROR PROCEDURE ON file | INPUT | OUTPUT | I-O | EXTEND`.
 - **Sorting:** `SD`, `SORT … ON ASCENDING/DESCENDING KEY … USING | INPUT PROCEDURE … GIVING | OUTPUT PROCEDURE`, `MERGE`, `RELEASE [FROM]`, `RETURN [INTO] AT END`. Numeric keys compare by value (signed), alphanumeric keys byte-wise; equal keys keep their input order.
 - **COPY:** `COPY name|"file" [OF|IN library] [SUPPRESS] [REPLACING …]`, with `==pseudo text==`, words and literals, `LEADING`/`TRAILING`. Matches are whole words, except for operands such as `:TAG:` that start or end with a separator, which also match inside words (`:TAG:-NAME`). Nested COPY works and recursion is detected. Copybooks are searched in the including file's directory, then `-I` dirs, then `COBCPY`, with extensions none, `.cpy`, `.cbl`, `.cob` (either case). Each copybook's format is detected separately.
@@ -71,6 +73,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 - **Names:** COBOL names become kebab-case keywords (`CUST-ID` ↔ `:cust-id`). Groups are maps, `OCCURS` items are vectors, `FILLER` is left out.
 - **Values:** numeric items are `BigDecimal`s with their PIC scale; everything else is a string, with trailing spaces trimmed by default. Setting a field goes through `MOVE` rules, so truncation, padding, sign and editing behave as in COBOL.
 - **State:** a loaded program keeps its storage between runs, like a COBOL subprogram, until `reset`.
+- **Screens:** `(cob/run-screens p ["2" "GRACE HOPPER" "" "9"])` runs a screen program on a 24×80 virtual screen, answering ACCEPTs from the list, and returns each screen the user would have seen as text. `(binding [cob/*screen* (cob/virtual-screen)] …)` does the same for any run.
 - **CALL:** every program in a loaded file is registered, so `(cob/load-program "sub.cbl")` makes `SUB` callable; programs not loaded yet are compiled from `NAME.cbl` in `:call-paths`, then the loaded file's directory.
 - **Errors:** compile and runtime errors are `ex-info` with `{:origin {:file .. :line ..}}`; `STOP RUN` returns to the caller and never exits the JVM.
 
@@ -89,9 +92,11 @@ Output goes to `System.out` unless a `jobol.rt.Console` is installed with `Rt.se
 1. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
 2. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
 3. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.
-4. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `body()` when it nears the 64 KB method limit.
-5. **Files, remaining:** `READ PREVIOUS`, `START` with partial keys and `<`/`<=`, `REWRITE` of line-sequential files, file locking, a compact on-disk index (today the index is rebuilt on every OPEN), sort spill to disk for large SORTs.
-6. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
+4. **Screens, more:** `SCREEN SECTION` (screen descriptions with `USING`/`FROM`/`TO`), function keys and `CRT STATUS`.
+5. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
+6. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `body()` when it nears the 64 KB method limit.
+7. **Files, remaining:** `READ PREVIOUS`, `START` with partial keys and `<`/`<=`, `REWRITE` of line-sequential files, file locking, a compact on-disk index (today the index is rebuilt on every OPEN), sort spill to disk for large SORTs.
+8. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
 
 ## License
 

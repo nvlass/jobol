@@ -5,7 +5,7 @@
             [clojure.string :as str]
             [clojure.walk :as walk]
             [jobol.compiler :as c])
-  (:import (jobol.rt Console Program Rt)))
+  (:import (jobol.rt Console Program Rt VirtualScreen)))
 
 (defn- print-warnings [warnings]
   (binding [*out* *err*]
@@ -33,8 +33,28 @@
   "Program -> {:dirs [..] :copy-paths [..]}: where its CALLs look for source not loaded yet."
   (java.util.Collections/synchronizedMap (java.util.WeakHashMap.)))
 
+(def ^:dynamic *screen*
+  "When bound to a virtual-screen, runs draw on it (ACCEPT answers still come from *in*)."
+  nil)
+
+(defn virtual-screen
+  "An in-memory character screen for DISPLAY/ACCEPT, including the AT forms."
+  (^VirtualScreen [] (VirtualScreen.))
+  (^VirtualScreen [lines cols] (VirtualScreen. lines cols)))
+
+(defn screen-text
+  "What the screen shows now, one string with trailing spaces trimmed."
+  [^VirtualScreen s]
+  (.text s))
+
+(defn screens
+  "Every screen shown while the program waited for input, in order."
+  [^VirtualScreen s]
+  (vec (.snapshots s)))
+
 (defn- with-console [^Program p f]
-  (let [prev (Rt/setConsole (console *out* *in*))
+  (let [line-console (console *out* *in*)
+        prev (Rt/setConsole (if-let [^VirtualScreen s *screen*] (.setInput s line-console) line-console))
         {:keys [dirs copy-paths]} (.get ^java.util.Map call-paths p)
         prev-resolver (Rt/setResolver (when (seq dirs)
                                         (c/source-resolver dirs {:copy-paths copy-paths
@@ -110,3 +130,14 @@
   "Like cobol, for COBOL source text."
   ([src] (cobol-source src {}))
   ([src opts] (run (load-source src opts) (:set opts {}))))
+
+(defn run-screens
+  "Runs a screen program on a fresh virtual screen, answering its ACCEPTs from inputs in order.
+  Returns every screen it showed: one per ACCEPT, then the final one."
+  ([^Program p inputs] (run-screens p inputs {}))
+  ([^Program p inputs values]
+   (let [s (virtual-screen)]
+     (binding [*screen* s]
+       (with-in-str (apply str (map #(str % "\n") inputs))
+         (run p values)))
+     (conj (screens s) (screen-text s)))))

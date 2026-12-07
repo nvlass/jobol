@@ -80,7 +80,7 @@ paragraph = WORD <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
-<statement> = display | accept | move | initialize | set-true | set-to
+<statement> = display | display-screen | accept | accept-screen | move | initialize | set-true | set-to
             | add-to | add-giving | sub-from | sub-giving | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
             | if | evaluate | perform | goto
@@ -92,6 +92,26 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
 no-advancing = <'WITH'? 'NO' 'ADVANCING'>
 accept = <'ACCEPT'> ref <'END-ACCEPT'?>
+
+(* Screen I/O in the Micro Focus / ACUCOBOL style. Each group of operands is followed by its
+   position and attributes: DISPLAY "NAME:" AT 0510 WITH HIGHLIGHT NAME LINE 5 COL 20. *)
+display-screen = <'DISPLAY'> screen-item+ <'END-DISPLAY'?>
+screen-item = operand+ screen-phrase+
+accept-screen = <'ACCEPT'> ref screen-phrase+ <'END-ACCEPT'?>
+<screen-phrase> = at-pos | line-pos | col-pos | fg-color | bg-color | screen-attr
+at-pos = <'AT'> (number-lit | ref)
+line-pos = <'AT'? 'LINE' 'IS'?> (number-lit | ref)
+col-pos = <('COLUMN' | 'COL') 'IS'?> (number-lit | ref)
+fg-color = <'WITH'? ('FOREGROUND-COLOR' | 'FOREGROUND-COLOUR') 'IS'?> (number-lit | ref)
+bg-color = <'WITH'? ('BACKGROUND-COLOR' | 'BACKGROUND-COLOUR') 'IS'?> (number-lit | ref)
+screen-attr = <'WITH'?> ('HIGHLIGHT' | 'LOWLIGHT' | 'REVERSE-VIDEO' | 'BLINK' | 'UNDERLINE'
+                        | 'BELL' | 'BEEP' | 'SECURE' | 'NO-ECHO' | 'UPDATE' | 'AUTO' | 'AUTO-SKIP'
+                        | blank-screen | blank-line | erase-eol | erase-eos | prompt)
+blank-screen = <'BLANK' 'SCREEN'> | <'ERASE' 'SCREEN'?>
+blank-line = <'BLANK' 'LINE'>
+erase-eol = <'ERASE' 'EOL'>
+erase-eos = <'ERASE' 'EOS'>
+prompt = <'PROMPT' ('CHARACTER'? 'IS'?)> string-lit?
 move = <'MOVE'> operand <'TO'> ref+
 initialize = <'INITIALIZE'> ref+
 set-true = <'SET'> ref+ <'TO' 'TRUE'>

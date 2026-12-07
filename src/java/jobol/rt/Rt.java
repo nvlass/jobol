@@ -51,9 +51,42 @@ public final class Rt {
         return prev;
     }
 
+    // -Djobol.screen=ansi|line overrides the check for an interactive terminal.
+    private static final Console DEFAULT_CONSOLE = isTerminal() ? new Terminal(System.out, System.in) : SYSTEM_CONSOLE;
+
+    private static boolean isTerminal() {
+        String mode = System.getProperty("jobol.screen", "");
+        if (mode.equals("ansi")) return true;
+        if (mode.equals("line")) return false;
+        java.io.Console c = System.console();
+        if (c == null) return false;
+        try {
+            return (Boolean) java.io.Console.class.getMethod("isTerminal").invoke(c); // JDK 22+
+        } catch (ReflectiveOperationException e) {
+            return true; // before JDK 22, System.console() is null unless attached to a terminal
+        }
+    }
+
     private static Console console() {
         Console c = CONSOLE.get();
-        return c == null ? SYSTEM_CONSOLE : c;
+        return c == null ? DEFAULT_CONSOLE : c;
+    }
+
+    public static void displayAt(String s, int line, int col, int attrs, int fg, int bg) {
+        console().displayAt(s, line, col, attrs, fg, bg);
+    }
+
+    public static String acceptAt(int line, int col, int len, int attrs, int fg, int bg, int prompt, String initial) {
+        return console().acceptAt(line, col, len, attrs, fg, bg, (char) prompt, initial);
+    }
+
+    // AT LLCC, or AT LLLCCC when the literal or data item has more than four digits.
+    public static int atLine(int n, boolean wide) {
+        return wide ? n / 1000 : n / 100;
+    }
+
+    public static int atCol(int n, boolean wide) {
+        return wide ? n % 1000 : n % 100;
     }
 
     public static byte[] image(String s) {

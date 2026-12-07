@@ -497,3 +497,48 @@
   (testing "PROCEDURE DIVISION USING names LINKAGE items only"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"USING X: not a 01/77 item of the LINKAGE SECTION"
                           (c/compile-source (programs ["P" ["01 X PIC 9."] nil "X" ["    GOBACK."]]))))))
+
+(defn- screen-program [ws & proc]
+  (str/join "\n" (concat [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. SCR."
+                          "DATA DIVISION." "WORKING-STORAGE SECTION."]
+                         ws ["PROCEDURE DIVISION."] proc)))
+
+(deftest screen-io
+  (testing "positions: AT LLCC / LLLCCC, LINE and COL with identifiers, several items per DISPLAY"
+    (is (= ["X" "" "  AB    C" "" "    D"]
+           (-> (cob/run-screens (cob/load-source (screen-program ["01 L PIC 99 VALUE 5." "01 C PIC 999 VALUE 5."]
+                                                                 "    DISPLAY \"X\" AT 0101 \"A\" AT 0303 \"B\" AT 003004"
+                                                                 "            \"C\" LINE 3 COL 9 WITH HIGHLIGHT FOREGROUND-COLOR 2"
+                                                                 "    DISPLAY \"D\" AT LINE L COLUMN C."))
+                               [])
+               last str/split-lines))))
+  (testing "BLANK SCREEN and ERASE EOL clear what was there"
+    (is (= "NEW  KEEP"
+           (last (cob/run-screens (cob/load-source (screen-program []
+                                                                   "    DISPLAY \"OLD STUFF\" AT 0201 \"KEEP\" AT 0306"
+                                                                   "    DISPLAY \"NEW\" AT 0101 WITH BLANK SCREEN \"KEEP\" AT 0106."))
+                                  [])))))
+  (testing "ACCEPT AT: numbers with sign and decimals, truncation, UPDATE, SECURE, PROMPT"
+    (let [p (cob/load-source (screen-program ["01 AMT PIC S9(3)V99 VALUE 1.5." "01 NM PIC X(4) VALUE \"ADA\"."
+                                              "01 PW PIC X(6)." "01 KEEP PIC 99 VALUE 42."]
+                                             "    ACCEPT AMT AT 0101 WITH UPDATE"
+                                             "    ACCEPT NM AT 0201"
+                                             "    ACCEPT PW AT 0301 WITH SECURE"
+                                             "    ACCEPT KEEP AT 0401 WITH UPDATE PROMPT \".\"."))
+          screens (cob/run-screens p ["-12.34" "GRACEFUL" "s3cret" ""])]
+      (is (= {:amt -12.34M :nm "GRAC" :pw "s3cret" :keep 42M}
+             (select-keys (cob/fields p) [:amt :nm :pw :keep])))
+      (is (= "1.50" (first (str/split-lines (first screens)))) "UPDATE shows the current value as a number")
+      (is (= ["-12.34" "GRAC" "******" "42"] (str/split-lines (last screens))))
+      (is (= "42" (last (str/split-lines (nth screens 3)))) "the prompt is only drawn past the value")))
+  (testing "without a screen, DISPLAY AT prints lines and ACCEPT AT reads lines"
+    (is (= "NAME?\nHELLO BOB  \n"
+           (run-capturing (c/compile-source (screen-program ["01 NM PIC X(5)."]
+                                                            "    DISPLAY \"NAME?\" AT 0101 WITH BLANK SCREEN"
+                                                            "    ACCEPT NM AT 0107"
+                                                            "    DISPLAY \"HELLO \" NM AT 0201."))
+                          "BOB\n"))))
+  (testing "the menu example"
+    (let [screens (cob/run-screens (cob/load-program "examples/menu.cbl") ["2" "GRACE HOPPER" "" "1" "9"])]
+      (is (re-find #"NAME : GRACE HOPPER\s+LIMIT:  1,500.00" (nth screens 4)))
+      (is (= "GOODBYE" (last screens))))))
