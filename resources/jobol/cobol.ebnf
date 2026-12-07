@@ -61,13 +61,17 @@ picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
 pic-string = #'(?:[ABSXVPZ$*+\-,/0-9]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
 value = <('VALUE' | 'VALUES') ('IS' | 'ARE')?> value-item+
 value-item = literal (<'THRU' | 'THROUGH'> literal)?
-occurs = <'OCCURS'> integer <'TIMES'?>
+occurs = <'OCCURS'> integer occurs-to? <'TIMES'?> depending? occurs-key* indexed-by?
+occurs-to = <'TO'> integer
+depending = <'DEPENDING' 'ON'?> ref
+occurs-key = ('ASCENDING' | 'DESCENDING') <'KEY'? 'IS'?> WORD+
+indexed-by = <'INDEXED' 'BY'?> WORD+
 redefines = <'REDEFINES'> WORD
 usage = <('USAGE' 'IS'?)?> usage-kind
 usage-kind = 'DISPLAY' | 'COMP' | 'COMP-1' | 'COMP-2' | 'COMP-3' | 'COMP-4' | 'COMP-5' | 'BINARY'
            | 'COMPUTATIONAL' | 'COMPUTATIONAL-1' | 'COMPUTATIONAL-2' | 'COMPUTATIONAL-3'
            | 'COMPUTATIONAL-4' | 'COMPUTATIONAL-5' | 'PACKED-DECIMAL'
-           | 'BINARY' | 'PACKED-DECIMAL'
+           | 'BINARY' | 'PACKED-DECIMAL' | 'INDEX'
 
 (* ---------- PROCEDURE ---------- *)
 
@@ -82,7 +86,8 @@ paragraph = WORD <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
-<statement> = display | display-screen | accept | accept-screen | move | initialize | set-true | set-to
+<statement> = display | display-screen | accept | accept-screen | move | initialize | set-true | set-to | set-by
+            | search | search-all
             | add-to | add-giving | sub-from | sub-giving | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
             | if | evaluate | perform | goto
@@ -119,6 +124,12 @@ move = <'MOVE'> operand <'TO'> ref+
 initialize = <'INITIALIZE'> ref+
 set-true = <'SET'> ref+ <'TO' 'TRUE'>
 set-to = <'SET'> ref+ <'TO'> operand
+set-by = <'SET'> ref+ ('UP' | 'DOWN') <'BY'> operand
+
+search = <'SEARCH'> ref search-varying? at-end? search-when+ (<'END-SEARCH'> | &'.')
+search-varying = <'VARYING'> ref
+search-when = <'WHEN'> condition stmts
+search-all = <'SEARCH' 'ALL'> ref at-end? search-when (<'END-SEARCH'> | &'.')
 
 add-to = <'ADD'> operand+ <'TO'> target+ <'END-ADD'?>
 add-giving = <'ADD'> operand+ (<'TO'> operand)? <'GIVING'> target+ <'END-ADD'?>
@@ -284,5 +295,5 @@ figurative = 'ZERO' | 'ZEROS' | 'ZEROES' | 'SPACE' | 'SPACES' | 'HIGH-VALUE' | '
 
 ref = WORD qualifier* subscript? refmod?
 qualifier = <'OF' | 'IN'> WORD
-subscript = <'('> arith+ <')'>
+subscript = <'('> arith (!add-op arith)* <')'>
 refmod = <'('> arith <':'> arith? <')'>

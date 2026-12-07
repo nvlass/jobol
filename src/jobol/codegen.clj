@@ -121,6 +121,16 @@
       (do (push-mem ctx)
           (push-int ctx (:offset n))))))
 
+(defn- push-count
+  "Pushes the int number of occurrences of table node t: the DEPENDING ON value, or the OCCURS count."
+  [ctx t]
+  (if-let [dep (:depending t)]
+    (do (emit-num ctx dep)
+        (push-int ctx (:occurs t))
+        (ldc ctx (str (:name t)))
+        (rt ctx "odoCount" (str "(" BD "I" STR ")I")))
+    (push-int ctx (:occurs t))))
+
 (defn- emit-loc
   "Pushes (byte[] mem, int offset, int length) for a data reference; returns the resolved node."
   [ctx ref]
@@ -147,7 +157,17 @@
           (if ln
             (do (emit-num ctx ln) (push-int ctx (:size n)) (rt ctx "rmLen" (str "(" BD BD "I)I")))
             (do (push-int ctx (:size n)) (rt ctx "rmRest" (str "(" BD "I)I")))))
-      (push-int ctx (data/num-len n)))
+      (if-let [t (when-let [t (some->> (:odo n) ((:nodes (:data ctx))))]
+                   ;; A receiving group that holds its own DEPENDING ON item uses its maximum length.
+                   (let [dep (data/resolve-data (:data ctx) (:depending t))]
+                     (when-not (and (:receiving ref) (<= (:offset n) (:offset dep)) (< (:offset dep) (+ (:offset n) (:size n))))
+                       t)))]
+        (do (push-int ctx (- (:offset t) (:offset n)))
+            (push-count ctx t)
+            (push-int ctx (:size t))
+            (insn ctx Opcodes/IMUL)
+            (insn ctx Opcodes/IADD))
+        (push-int ctx (data/num-len n))))
     n))
 
 (defn- emit-num
@@ -199,8 +219,12 @@
            (if (and (= :numeric (field-kind n e)) (not= mode :raw))
              (do (push-int ctx (:scale n))
                  (push-bool ctx (:signed n))
-                 (if (= mode :display)
+                 (cond
+                   (and (= mode :display) (:index n))
+                   (do (rt ctx "getNum" (str "([BIIIZ)" BD)) (bd-call ctx "toPlainString" (str "()" STR)))
+                   (= mode :display)
                    (rt ctx "displayNum" (str "([BIIIZ)" STR))
+                   :else
                    (do (rt ctx "getNum" (str "([BIIIZ)" BD))
                        (push-int ctx (:digits n))
                        (rt ctx "numToStr" (str "(" BD "I)" STR)))))
@@ -223,7 +247,7 @@
   (let [k (fn-kind ctx e)
         single-ref (and (= 1 (count args)) (= :ref (:t (first args))) (not (:refmod (first args)))
                         (data/resolve-data (:data ctx) (first args)))]
-    (if (and (= name "LENGTH") single-ref)
+    (if (and (= name "LENGTH") single-ref (not (:odo single-ref)))
       (do (ldc ctx (str (:size single-ref))) (rt ctx "num" (str "(" STR ")" BD)))
       (do (ldc ctx name)
           (if (= k :num-num)
@@ -258,7 +282,7 @@
 
 (defn- gen-move [ctx src dst]
   (let [sk (kind ctx src)
-        n (emit-loc ctx dst)
+        n (emit-loc ctx (assoc dst :receiving true))
         dk (field-kind n dst)]
     (cond
       (= sk :fig)
@@ -789,6 +813,109 @@
                  (jump ctx Opcodes/GOTO top)))
     (mark ctx end)))
 
+;; ---------------------------------------------------------------- SEARCH
+
+(declare gen-add-int gen-store-int)
+
+(defn- simple-ref [nm] {:t :ref :name nm :quals [] :subs []})
+
+(defn- search-table [ctx ref]
+  (let [t (data/resolve-data (:data ctx) (assoc ref :subs []))]
+    (when-not (:occurs t) (fail ctx (str "SEARCH: " (:name ref) " has no OCCURS")))
+    t))
+
+(defn- gen-search [ctx {:keys [table varying at-end whens]}]
+  (let [t (search-table ctx table)
+        own (some #{(:name varying)} (:indexed-by t))
+        idx (simple-ref (or own (first (:indexed-by t))
+                            (fail ctx (str "SEARCH: " (:name t) " needs INDEXED BY"))))
+        n (new-local ctx :int)
+        top (Label.) end-l (Label.) at-end-l (Label.)]
+    (push-count ctx t)
+    (var-insn ctx Opcodes/ISTORE n)
+    (mark ctx top)
+    (emit-num ctx idx)
+    (rt ctx "toInt" (str "(" BD ")I"))
+    (var-insn ctx Opcodes/ILOAD n)
+    (jump ctx Opcodes/IF_ICMPGT at-end-l)
+    (doseq [{c :when body :body} whens]
+      (let [next-l (Label.)]
+        (gen-jump ctx c false next-l)
+        (gen-stmts ctx body)
+        (jump ctx Opcodes/GOTO end-l)
+        (mark ctx next-l)))
+    (gen-add-int ctx idx #(push-int ctx 1))
+    (when (and varying (not own)) (gen-add-int ctx varying #(push-int ctx 1)))
+    (jump ctx Opcodes/GOTO top)
+    (mark ctx at-end-l)
+    (gen-stmts ctx at-end)
+    (mark ctx end-l)))
+
+(defn- search-all-keys
+  "The WHEN of a SEARCH ALL as [key-ref value descending?] in the table's KEY order."
+  [ctx t c]
+  (let [dirs (into {} (for [{:keys [dir names]} (:keys t), nm names] [nm dir]))
+        order (vec (mapcat :names (:keys t)))
+        rels (if (= :and (:t c)) (:cs c) [c])
+        pairs (for [r rels]
+                (let [[k v] (cond (and (= :rel (:t r)) (= :eq (:op r)) (dirs (:name (:l r)))) [(:l r) (:r r)]
+                                  (and (= :rel (:t r)) (= :eq (:op r)) (dirs (:name (:r r)))) [(:r r) (:l r)]
+                                  :else (fail ctx (str "SEARCH ALL: WHEN must be KEY = value conditions joined by AND, keys of "
+                                                       (:name t) ": " (str/join ", " order))))]
+                  [k v (= :desc (dirs (:name k)))]))]
+    (when (empty? order) (fail ctx (str "SEARCH ALL: " (:name t) " needs ASCENDING or DESCENDING KEY")))
+    (sort-by #(.indexOf ^java.util.List order (:name (first %))) pairs)))
+
+(defn- gen-search-all [ctx {:keys [table at-end whens]}]
+  (let [t (search-table ctx table)
+        idx (simple-ref (or (first (:indexed-by t)) (fail ctx (str "SEARCH ALL: " (:name t) " needs INDEXED BY"))))
+        {c :when body :body} (first whens)
+        keys (search-all-keys ctx t c)
+        [lo hi mid cmp] (repeatedly 4 #(new-local ctx :int))
+        top (Label.) decide (Label.) found (Label.) higher (Label.) end-l (Label.) at-end-l (Label.)]
+    (push-int ctx 1)
+    (var-insn ctx Opcodes/ISTORE lo)
+    (push-count ctx t)
+    (var-insn ctx Opcodes/ISTORE hi)
+    (mark ctx top)
+    (var-insn ctx Opcodes/ILOAD lo)
+    (var-insn ctx Opcodes/ILOAD hi)
+    (jump ctx Opcodes/IF_ICMPGT at-end-l)
+    (var-insn ctx Opcodes/ILOAD lo)
+    (var-insn ctx Opcodes/ILOAD hi)
+    (insn ctx Opcodes/IADD)
+    (push-int ctx 1)
+    (insn ctx Opcodes/IUSHR)
+    (var-insn ctx Opcodes/ISTORE mid)
+    (gen-store-int ctx idx #(var-insn ctx Opcodes/ILOAD mid))
+    (doseq [[k v desc] keys]
+      (emit-cmp ctx k v)
+      (when desc (insn ctx Opcodes/INEG))
+      (var-insn ctx Opcodes/ISTORE cmp)
+      (var-insn ctx Opcodes/ILOAD cmp)
+      (jump ctx Opcodes/IFNE decide))
+    (jump ctx Opcodes/GOTO found)
+    (mark ctx decide)
+    (var-insn ctx Opcodes/ILOAD cmp)
+    (jump ctx Opcodes/IFGT higher)
+    (var-insn ctx Opcodes/ILOAD mid)
+    (push-int ctx 1)
+    (insn ctx Opcodes/IADD)
+    (var-insn ctx Opcodes/ISTORE lo)
+    (jump ctx Opcodes/GOTO top)
+    (mark ctx higher)
+    (var-insn ctx Opcodes/ILOAD mid)
+    (push-int ctx 1)
+    (insn ctx Opcodes/ISUB)
+    (var-insn ctx Opcodes/ISTORE hi)
+    (jump ctx Opcodes/GOTO top)
+    (mark ctx found)
+    (gen-stmts ctx body)
+    (jump ctx Opcodes/GOTO end-l)
+    (mark ctx at-end-l)
+    (gen-stmts ctx at-end)
+    (mark ctx end-l)))
+
 (defn- gen-evaluate [ctx {:keys [subject whens other]}]
   (let [end (Label.)
         subj (when (not= subject :true)
@@ -1061,6 +1188,8 @@
           (gen-stmts ctx (:else s))
           (mark ctx end))
     :evaluate (gen-evaluate ctx s)
+    :search (gen-search ctx s)
+    :search-all (gen-search-all ctx s)
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
     :goto (jump ctx Opcodes/GOTO (:start (find-proc ctx (:proc s))))
@@ -1220,16 +1349,20 @@
 
 (defn- fields-descriptor
   "The FIELDS constant read by jobol.rt.Program: one tab-separated line per data item in tree order:
-  depth, name, offset, size, kind (g/n/x/e), scale, signed, occurs, edit mask, numeric length spec."
-  [{:keys [nodes]}]
-  (letfn [(lines [id depth]
-            (let [n (nodes id)]
-              (cons (str/join "\t" [depth (or (:name n) "") (:offset n) (:size n)
-                                    ({:group "g" :numeric "n" :alnum "x" :edited "e"} (:kind n))
-                                    (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:mask n) "")
-                                    (data/num-len n)])
-                    (mapcat #(lines % (inc depth)) (:children n)))))]
-    (str/join "\n" (mapcat #(lines % 0) (:children (nodes 0))))))
+  depth, name, offset, size, kind (g/n/x/e), scale, signed, occurs, edit mask, numeric length spec,
+  and the line number (0-based) of the OCCURS DEPENDING ON item, or -1."
+  [{:keys [nodes] :as d}]
+  (let [order (vec (mapcat (fn walk [[id depth]] (cons [id depth] (mapcat #(walk [% (inc depth)]) (:children (nodes id)))))
+                           (map vector (:children (nodes 0)) (repeat 0))))
+        line-of (zipmap (map first order) (range))]
+    (str/join "\n"
+              (for [[id depth] order
+                    :let [n (nodes id)
+                          dep (some->> (:depending n) (data/resolve-data d) :id line-of)]]
+                (str/join "\t" [depth (or (:name n) "") (:offset n) (:size n)
+                                ({:group "g" :numeric "n" :alnum "x" :edited "e"} (:kind n))
+                                (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:mask n) "")
+                                (data/num-len n) (or dep -1)])))))
 
 (defn class-name [program-id]
   (let [s (str/replace program-id #"[^A-Za-z0-9_$]" "_")]

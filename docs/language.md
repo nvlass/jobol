@@ -21,7 +21,10 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 
 - **Levels** 01–49, 77, and 88 condition names (several values, `THRU` ranges, used with `IF name` and `SET name TO TRUE`).
 - **`PICTURE`:** `X`, `A`, `9`, `S`, `V`, and numeric editing: `Z`, `*`, `$`, `,`, `.`, `+`, `-`, `CR`, `DB`, `B`, `0`, `/`, with floating `$$$` / `+++` / `---`.
-- **`VALUE`** (literals and figurative constants), **`OCCURS`** (nested), **`REDEFINES`**, **`FILLER`**.
+- **`VALUE`** (literals and figurative constants), **`REDEFINES`**, **`FILLER`**.
+- **`OCCURS n [TIMES]`** (nested), **`OCCURS m TO n [TIMES] DEPENDING ON item`**, with **`ASCENDING | DESCENDING KEY IS name …`** (for `SEARCH ALL`) and **`INDEXED BY name …`**.
+  - **Index names** hold an occurrence number (1 for the first entry) and start at 1. Use them as subscripts (`ITEM(IDX)`, `ITEM(IDX + 1)`), and change them with `SET`. `USAGE INDEX` declares an item that can hold one.
+  - **`DEPENDING ON`:** storage is reserved for the maximum, and the current value of the item sets how many entries the table has *now*. Every group that contains the table has a variable length: `MOVE`, comparisons, `DISPLAY`, `FUNCTION LENGTH`, `WRITE` of a line-sequential record, `SEARCH`, and `fields` from Clojure/Java use the current length. A receiving group that contains its own `DEPENDING ON` item uses the maximum length, as the standard says, so a whole record can be moved in before its count is known. A count below 0 or above the maximum is a runtime error. The table must be the last item of its record, and cannot be inside another `OCCURS`. Subscripts are checked against the maximum, not the current count.
 - **`USAGE`:**
 
   | Usage | Storage |
@@ -38,7 +41,10 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 ## Procedure division
 
 - **Structure:** paragraphs and sections, `DECLARATIVES`, `PROCEDURE DIVISION USING …`.
-- **Data movement:** `MOVE` (elementary and group, with COBOL truncation, padding and editing), `INITIALIZE`, `SET … TO TRUE`, `SET … TO value`.
+- **Data movement:** `MOVE` (elementary and group, with COBOL truncation, padding and editing), `INITIALIZE`, `SET … TO TRUE`, `SET … TO value`, `SET index … UP BY | DOWN BY n`.
+- **Tables:**
+  - `SEARCH table [VARYING item] [AT END …] WHEN condition … [WHEN …] [END-SEARCH]`: a linear search from the current value of the table's first index (or the `VARYING` item, when that is one of the table's own indexes) to the end of the table. The first `WHEN` that is true runs, and the index is left pointing at the entry it matched. A `VARYING` item that is not one of the table's indexes is incremented in step.
+  - `SEARCH ALL table [AT END …] WHEN key = value [AND key = value …] … [END-SEARCH]`: a binary search over the declared keys, in their declared order. The table must be sorted on them; with duplicate keys, which of the equal entries is found is not defined (as in COBOL).
 - **Arithmetic:** `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` in all forms (`TO`, `FROM`, `BY`, `INTO`, `GIVING`, `REMAINDER`), `COMPUTE` with `+ - * / **` and parentheses, `ROUNDED`. Arithmetic is exact decimal (`BigDecimal`); division keeps 34 significant digits.
 - **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC`. Alphanumeric comparisons pad the shorter side with spaces.
 - **Control:** `IF … [ELSE] … END-IF` (or ended by a period), `EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`.
@@ -83,8 +89,10 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 
 | Missing | Notes |
 |---|---|
-| `SEARCH`, `SEARCH ALL`, `INDEXED BY`, `SET … UP/DOWN BY` | Table lookups; common in real programs |
-| `OCCURS … DEPENDING ON` | Variable-length tables and records |
+| `OCCURS DEPENDING ON` that is not last in its record, or inside another `OCCURS` | IBM's "complex ODO" |
+| Variable-length records in `RECORD SEQUENTIAL`, `RELATIVE` and `INDEXED` files | They are written at the maximum length |
+| Condition names on keys in a `SEARCH ALL … WHEN` | Write `KEY(IDX) = value` instead |
+| `NEXT SENTENCE` | |
 | `ON SIZE ERROR` / `NOT ON SIZE ERROR` | Arithmetic overflow handling; values are truncated silently |
 | `ALL "literal"`, abbreviated conditions (`A = 1 OR 2`) | |
 | `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SYNCHRONIZED`, level 66 `RENAMES` | |

@@ -40,7 +40,7 @@ Options: `:copy-paths` (copybook directories), `:call-paths` (where `CALL` looks
 
 **Console.** `DISPLAY` writes to `*out*` and `ACCEPT` reads lines from `*in*`, so `with-out-str` and `with-in-str` work. Compiler warnings go to `*err*`.
 
-**Names and values.** COBOL names become lower-case keywords: `CUST-ID` ↔ `:cust-id`. Groups are maps, `OCCURS` items vectors; `FILLER` is left out. Numeric items come back as `BigDecimal`s with their PICTURE's scale, everything else as strings with trailing spaces trimmed (`{:raw true}` keeps them). Values you set go through COBOL `MOVE` rules: text is padded or truncated, numbers are truncated to the PICTURE, a negative number loses its sign in an unsigned item. `check-fields` tells you when that would happen:
+**Names and values.** COBOL names become lower-case keywords: `CUST-ID` ↔ `:cust-id`. Groups are maps, `OCCURS` items vectors (an `OCCURS DEPENDING ON` table shows only its current entries); `FILLER` is left out. Numeric items come back as `BigDecimal`s with their PICTURE's scale, everything else as strings with trailing spaces trimmed (`{:raw true}` keeps them). Values you set go through COBOL `MOVE` rules: text is padded or truncated, numbers are truncated to the PICTURE, a negative number loses its sign in an unsigned item. `check-fields` tells you when that would happen:
 
 ```clojure
 (cob/check-fields p {:rec {:name "GRACEH" :amt 1234.5M}})

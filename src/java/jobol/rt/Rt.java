@@ -416,6 +416,15 @@ public final class Rt {
         return v.intValue();
     }
 
+    public static int odoCount(BigDecimal v, int max, String name) {
+        int n = v.intValue();
+        if (n < 0 || n > max || v.signum() != 0 && v.compareTo(BigDecimal.valueOf(n)) != 0) {
+            throw new IndexOutOfBoundsException("COBOL: OCCURS DEPENDING ON value " + v.toPlainString()
+                + " out of range 0.." + max + " for " + name);
+        }
+        return n;
+    }
+
     public static int sub(BigDecimal idx, int count, String name) {
         int i = idx.intValue();
         if (i < 1 || i > count) throw new IndexOutOfBoundsException("COBOL: subscript " + i + " out of range 1.." + count + " for " + name);

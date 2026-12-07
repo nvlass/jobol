@@ -25,6 +25,7 @@ public final class Program {
     private static final class Node {
         String name;
         int offset, size, scale, occurs, spec;
+        Node depending;
         char kind;
         boolean signed;
         String mask;
@@ -161,12 +162,14 @@ public final class Program {
     }
 
     // FIELDS: one line per item in tree order: depth, name, offset, size (bytes), kind (g/n/x/e), scale,
-    // signed (0/1), occurs (0 = none), edit mask, numeric length spec (see Rt.byteLen); tab separated.
+    // signed (0/1), occurs (0 = none), edit mask, numeric length spec (see Rt.byteLen), line of the
+    // OCCURS DEPENDING ON item (-1 = none); tab separated.
     private static Node parse(String fields) {
         Node top = new Node();
         top.kind = 'g';
         Deque<Node> stack = new ArrayDeque<>();
         Deque<Integer> depths = new ArrayDeque<>();
+        List<Node> all = new ArrayList<>();
         stack.push(top);
         depths.push(-1);
         for (String line : fields.split("\n")) {
@@ -183,6 +186,9 @@ public final class Program {
             n.occurs = Integer.parseInt(f[7]);
             n.mask = f[8];
             n.spec = f.length > 9 ? Integer.parseInt(f[9]) : n.size;
+            int dep = f.length > 10 ? Integer.parseInt(f[10]) : -1;
+            if (dep >= 0) n.depending = all.get(dep);
+            all.add(n);
             while (depths.peek() >= depth) { stack.pop(); depths.pop(); }
             stack.peek().children.add(n);
             stack.push(n);
@@ -196,14 +202,23 @@ public final class Program {
         for (Node c : g.children) {
             if (c.name.isEmpty()) continue;
             if (c.occurs > 0) {
-                List<Object> items = new ArrayList<>(c.occurs);
-                for (int i = 0; i < c.occurs; i++) items.add(readOne(c, delta + i * c.size, raw));
+                int count = count(c);
+                List<Object> items = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) items.add(readOne(c, delta + i * c.size, raw));
                 out.put(c.name, items);
             } else {
                 out.put(c.name, readOne(c, delta, raw));
             }
         }
         return out;
+    }
+
+    // OCCURS DEPENDING ON tables show their current entries (the count clamped to 0..max).
+    private int count(Node table) {
+        if (table.depending == null) return table.occurs;
+        Node d = table.depending;
+        int n = Rt.getNum(mem(), d.offset, d.spec, d.scale, d.signed).intValue();
+        return Math.max(0, Math.min(table.occurs, n));
     }
 
     private Object readOne(Node n, int delta, boolean raw) {

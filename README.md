@@ -34,14 +34,14 @@ From the REPL:
 
 ## What it covers
 
-- **Data:** levels 01–49/77/88, `PIC` with editing, `VALUE`, `OCCURS`, `REDEFINES`; `DISPLAY`, `COMP-3` and binary usages in their real byte layouts.
-- **Procedure:** arithmetic verbs and `COMPUTE`, `IF`/`EVALUATE`, every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions.
+- **Data:** levels 01–49/77/88, `PIC` with editing, `VALUE`, `OCCURS` (with `DEPENDING ON`, keys and index names), `REDEFINES`; `DISPLAY`, `COMP-3` and binary usages in their real byte layouts.
+- **Procedure:** arithmetic verbs and `COMPUTE`, `IF`/`EVALUATE`, every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions.
 - **Programs:** several per source file, `CALL … USING` with `LINKAGE SECTION`, `RETURN-CODE` (also the exit status), `CANCEL`.
 - **Files:** line/record sequential, `RELATIVE`, `INDEXED` with alternate keys, `FILE STATUS`, `DECLARATIVES`, `SORT`/`MERGE`.
 - **Screens:** `DISPLAY`/`ACCEPT … AT` with attributes, on an ANSI terminal, as plain lines, or on a virtual screen you can inspect.
 - **Source:** fixed and free format, `COPY … REPLACING`, `REPLACE`, column-72 warnings, errors reported at the copybook line.
 
-Not yet: `SEARCH`, `OCCURS DEPENDING ON`, `ON SIZE ERROR`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
+Not yet: `ON SIZE ERROR`, `NEXT SENTENCE`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
 
 ## Documentation
 
@@ -58,20 +58,20 @@ Not yet: `SEARCH`, `OCCURS DEPENDING ON`, `ON SIZE ERROR`, `SCREEN SECTION`, `RE
 | `examples/files.cbl`, `indexed.cbl`, `sort.cbl` | Sequential reports, indexed and relative files, `SORT`/`MERGE` |
 | `examples/copybooks.cbl`, `replace.cbl` | `COPY … REPLACING`, `REPLACE` |
 | `examples/payroll.cbl` + `netpay.cbl` | `CALL`, `LINKAGE SECTION`, `RETURN-CODE`, programs found by name |
+| `examples/tables.cbl` | `SEARCH`, `SEARCH ALL`, index names, `OCCURS DEPENDING ON` |
 | `examples/strings.cbl` | `STRING`, `UNSTRING`, `INSPECT`, functions |
 | `examples/menu.cbl` | A DOS-style full-screen menu |
 | `examples/http-wrapper/` | COBOL behind http-kit: pooling, validation, files and screens per request |
 
 ## Next steps (roughly by value)
 
-1. **Tables:** `SEARCH` / `SEARCH ALL`, `INDEXED BY` index names, `SET … UP/DOWN BY`, `OCCURS DEPENDING ON`. Very common in real programs.
-2. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`), `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
-3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
-4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
-5. **EBCDIC** data files, for data that comes straight off a mainframe.
-6. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18; split `body()` before the 64 KB method limit.
-7. **Files, remaining:** `READ PREVIOUS`, partial-key `START`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
-8. **Diagnostics:** semantic checks with source spans; parse errors that list expected keywords.
+1. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `NEXT SENTENCE`, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`), `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
+2. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
+3. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
+4. **EBCDIC** data files, for data that comes straight off a mainframe.
+5. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18; split `body()` before the 64 KB method limit.
+6. **Files, remaining:** variable-length records in fixed-record files, `READ PREVIOUS`, partial-key `START`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
+7. **Diagnostics:** semantic checks with source spans; parse errors that list expected keywords.
 
 ## License
 

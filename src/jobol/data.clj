@@ -116,10 +116,30 @@
        (take-while some?)
        (keep #(:name (nodes %)))))
 
+(defn- mark-odo
+  "An OCCURS DEPENDING ON table must end its record: every group around it gets :odo (the table's id)
+  and a length that depends on the current count."
+  [nodes]
+  (reduce
+   (fn [nodes {:keys [id name depending]}]
+     (if-not depending
+       nodes
+       (do
+         (when (some #(:occurs (nodes %)) (rest (take-while some? (iterate #(:parent (nodes %)) id))))
+           (fail (str "OCCURS DEPENDING ON inside another OCCURS is not supported, item " name) {:name name}))
+         (loop [nodes nodes, c id]
+           (let [p (:parent (nodes c))]
+             (if (zero? p)
+               nodes
+               (do (when (not= c (last (:children (nodes p))))
+                     (fail (str "Only the last item of a record can have OCCURS DEPENDING ON, item " name) {:name name}))
+                   (recur (assoc-in nodes [p :odo] id) p))))))))
+   nodes nodes))
+
 (defn analyze
   "Lays out WORKING-STORAGE. Returns {:nodes [...] :size n :by-name {...} :conds {...}}."
   [entries]
-  (let [nodes (-> (link entries) (layout 0 0) (add-dims 0 []))
+  (let [nodes (-> (link entries) (layout 0 0) (add-dims 0 []) mark-odo)
         named (filter :name (rest nodes))]
     {:nodes nodes
      :size (:size (nodes 0) 0)

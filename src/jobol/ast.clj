@@ -86,8 +86,12 @@
    :relative-key (fn [r] {:relative-key r})
    :file-status (fn [r] {:status r})
    :data-division (fn [& secs]
-                    (let [fds (mapcat :fds (filter map? secs))]
-                      {:data (vec (concat (mapcat :entries fds) (apply concat (remove map? secs))))
+                    (let [fds (mapcat :fds (filter map? secs))
+                          entries (concat (mapcat :entries fds) (apply concat (remove map? secs)))]
+                      {:data (vec (concat entries
+                                          (for [e entries, nm (:indexed-by e)]
+                                            {:level 1 :name nm :pic "S9(9)" :usage "COMP-5" :index true
+                                             :values [{:lo {:t :num :v "1"}}]})))
                        :fds (mapv :fd fds)
                        :sds (set (map :fd (filter :sd fds)))}))
    :file-section (fn [& fds] {:fds fds})
@@ -105,10 +109,16 @@
    :pic-string identity
    :value (fn [& items] {:values (vec items)})
    :value-item (fn ([a] {:lo a}) ([a b] {:lo a :hi b}))
-   :occurs (fn [n] {:occurs n})
+   :occurs (fn [n & xs]
+             (let [m (apply merge-with into {:occurs n} xs)]
+               (if-let [hi (:occurs-to m)] (-> m (assoc :occurs hi :occurs-min n) (dissoc :occurs-to)) m)))
+   :occurs-to (fn [n] {:occurs-to n})
+   :depending (fn [r] {:depending r})
+   :occurs-key (fn [dir & names] {:keys [{:dir (if (= dir "ASCENDING") :asc :desc) :names (vec names)}]})
+   :indexed-by (fn [& names] {:indexed-by (vec names)})
    :integer parse-long
    :redefines (fn [w] {:redefines w})
-   :usage (fn [k] {:usage k})
+   :usage (fn [k] (if (= k "INDEX") {:usage "COMP-5" :pic "S9(9)" :index true} {:usage k}))
    :usage-kind identity
 
    :proc-division (fn [& xs]
@@ -157,6 +167,16 @@
    :initialize (fn [& refs] {:op :initialize :refs (vec refs)})
    :set-true (fn [& refs] {:op :set-true :refs (vec refs)})
    :set-to (fn [& xs] {:op :move :src (last xs) :dsts (vec (butlast xs))})
+   :set-by (fn [& xs]
+             (let [[refs [dir n]] (split-with map? xs)]
+               {:op :compute
+                :assigns (vec (for [r refs] {:dst r :expr {:t :bin :op (if (= dir "UP") :add :sub) :l r :r n}}))}))
+   :search (fn [table & xs]
+             (merge {:op :search :table table :whens (vec (filter :when xs))} (apply merge (remove :when xs))))
+   :search-all (fn [table & xs]
+                 (merge {:op :search-all :table table :whens (vec (filter :when xs))} (apply merge (remove :when xs))))
+   :search-varying (fn [r] {:varying r})
+   :search-when (fn [c body] {:when c :body body})
 
    :target (fn ([r] {:dst r}) ([r _] {:dst r :rounded true}))
    :rounded (constantly :rounded)

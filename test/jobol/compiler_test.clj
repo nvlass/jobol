@@ -689,3 +689,69 @@
       (is (= :input-exhausted (:type (ex-data e))))
       (is (= {:file "menu.cbl" :line 39} (:origin (ex-data e))) "the ACCEPT that ran dry")
       (is (re-find #"CUSTOMER SHOWN" (last (:screens (ex-data e))))))))
+
+(deftest tables-search-and-odo
+  (testing "SEARCH ALL finds every entry of a sorted table and misses every gap"
+    (is (= "50 FOUND 51 MISSED\n"
+           (run-src (free-program ["01 T. 05 E OCCURS 50 ASCENDING KEY K INDEXED BY X. 10 K PIC 999."
+                                   "01 I PIC 999." "01 F PIC 99 VALUE 0." "01 M PIC 99 VALUE 0."]
+                                  "    PERFORM VARYING I FROM 1 BY 1 UNTIL I > 50 COMPUTE K(I) = I * 2 END-PERFORM"
+                                  "    PERFORM VARYING I FROM 1 BY 1 UNTIL I > 101"
+                                  "        SEARCH ALL E AT END ADD 1 TO M WHEN K(X) = I ADD 1 TO F END-SEARCH"
+                                  "    END-PERFORM"
+                                  "    DISPLAY F \" FOUND \" M \" MISSED\".")))))
+  (testing "SEARCH ALL with a descending major key and an ascending minor key, on a DEPENDING ON table"
+    (is (= "B2 AT 3\nNOT FOUND\nNOT FOUND\n"
+           (run-src (free-program ["01 T. 05 N PIC 9 VALUE 4."
+                                   "    05 E OCCURS 1 TO 5 DEPENDING ON N DESCENDING KEY A ASCENDING KEY B INDEXED BY X."
+                                   "       10 A PIC X. 10 B PIC 9."
+                                   "01 T-INIT REDEFINES T PIC X(11)."
+                                   "01 WA PIC X. 01 WB PIC 9."]
+                                  "    MOVE \"4C1B1B2A1A2\" TO T-INIT"
+                                  "    MOVE \"B\" TO WA MOVE 2 TO WB PERFORM FIND"
+                                  "    MOVE \"A\" TO WA MOVE 2 TO WB PERFORM FIND"
+                                  "    MOVE 5 TO N MOVE \"Z\" TO WA PERFORM FIND"
+                                  "    STOP RUN."
+                                  "FIND."
+                                  "    SEARCH ALL E AT END DISPLAY \"NOT FOUND\""
+                                  "        WHEN B(X) = WB AND A(X) = WA DISPLAY A(X) B(X) \" AT \" X END-SEARCH.")))
+        "with N=4, entry 5 (A2) is outside the table"))
+  (testing "SET UP/DOWN BY, SEARCH VARYING one of the table's own indexes, several WHENs, relative subscripts"
+    (is (= "2 3 Y\n"
+           (run-src (free-program ["01 T. 05 E PIC X OCCURS 5 INDEXED BY I J VALUE \"Q\"."
+                                   "01 K USAGE INDEX."]
+                                  "    MOVE \"Y\" TO E(3) SET I TO 5 SET I DOWN BY 4 SET J TO 1 SET J UP BY 1"
+                                  "    SEARCH E VARYING J WHEN E(J) = \"Z\" DISPLAY \"Z\" WHEN E(J) = \"Y\" SET K TO J END-SEARCH"
+                                  "    SUBTRACT 1 FROM K DISPLAY K \" \" J \" \" E(K + 1).")))))
+  (testing "fields shows a DEPENDING ON table's current entries"
+    (let [p (cob/load-source (free-program ["01 T. 05 N PIC 9 VALUE 2. 05 E PIC 9 OCCURS 0 TO 4 DEPENDING ON N."]
+                                           "    GOBACK."))]
+      (cob/set-fields! p {:t {:e [1 2 3]}})
+      (is (= [1M 2M] (get-in (cob/fields p) [:t :e])))
+      (cob/set-fields! p {:t {:n 0}})
+      (is (= [] (get-in (cob/fields p) [:t :e])))))
+  (testing "a WRITE of a variable record writes the current length"
+    (let [path (temp-path ".txt")]
+      (run-src (str/join "\n" [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                               "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION." "FILE-CONTROL."
+                               (str "    SELECT F ASSIGN TO \"" path "\" ORGANIZATION LINE SEQUENTIAL.")
+                               "DATA DIVISION." "FILE SECTION." "FD F."
+                               "01 R. 05 N PIC 9. 05 V PIC X OCCURS 1 TO 5 DEPENDING ON N."
+                               "PROCEDURE DIVISION."
+                               "    OPEN OUTPUT F MOVE \"5ABCDE\" TO R WRITE R"
+                               "    MOVE 2 TO N WRITE R CLOSE F STOP RUN."]))
+      (is (= "5ABCDE\n2AB\n" (slurp path)))))
+  (testing "errors"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Only the last item of a record can have OCCURS DEPENDING ON"
+                          (c/compile-source (free-program ["01 T. 05 N PIC 9. 05 E PIC X OCCURS 1 TO 3 DEPENDING ON N. 05 Z PIC X."]
+                                                          "    GOBACK."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"SEARCH: E needs INDEXED BY"
+                          (c/compile-source (free-program ["01 T. 05 E PIC X OCCURS 3."]
+                                                          "    SEARCH E WHEN E(1) = \"A\" CONTINUE END-SEARCH."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"WHEN must be KEY = value"
+                          (c/compile-source (free-program ["01 T. 05 E OCCURS 3 ASCENDING K INDEXED BY X. 10 K PIC 9. 10 L PIC 9."]
+                                                          "    SEARCH ALL E WHEN L(X) = 1 CONTINUE END-SEARCH."))))
+    (let [e (try (run-src (free-program ["01 T. 05 N PIC 9 VALUE 7. 05 E PIC X OCCURS 1 TO 3 DEPENDING ON N." "01 C PIC X(3)."]
+                                        "    MOVE T TO C."))
+                 (catch Exception e e))]
+      (is (re-find #"OCCURS DEPENDING ON value 7 out of range 0..3 for E" (str (ex-message e) (some-> e ex-cause ex-message)))))))
