@@ -25,6 +25,39 @@
 
       :else (fail (str "Unsupported PICTURE " pic) {:pic pic}))))
 
+(def ^:private usage-format
+  {"DISPLAY" 0
+   "COMP-3" 1 "COMPUTATIONAL-3" 1 "PACKED-DECIMAL" 1
+   "COMP" 2 "COMPUTATIONAL" 2 "COMP-4" 2 "COMPUTATIONAL-4" 2 "BINARY" 2
+   "COMP-5" 3 "COMPUTATIONAL-5" 3})
+
+(defn- binary-bytes [digits] (cond (<= digits 4) 2 (<= digits 9) 4 :else 8))
+
+(defn- apply-usage
+  "Numeric items get :digits, :format (0 display, 1 packed, 2 binary, 3 native binary) and their
+  real byte :size."
+  [n info]
+  (let [usage (:usage n "DISPLAY")
+        fmt (usage-format usage)]
+    (cond
+      (nil? fmt) (fail (str "USAGE " usage " (floating point) is not supported, item " (:name n)) {:name (:name n)})
+      (not= :numeric (:kind info)) (if (zero? fmt)
+                                     info
+                                     (fail (str "USAGE " usage " needs a numeric PICTURE, item " (:name n)) {:name (:name n)}))
+      :else (let [d (:size info)]
+              (when (and (pos? fmt) (> d 18))
+                (fail (str "USAGE " usage " supports at most 18 digits, item " (:name n)) {:name (:name n)}))
+              (assoc info :digits d :format fmt
+                     :size (case (int fmt) 0 d 1 (inc (quot d 2)) (binary-bytes d)))))))
+
+(defn num-len
+  "The length argument the runtime's numeric routines take: (format << 24) | digits. For DISPLAY
+  items this is simply the size, so it doubles as a byte length."
+  [n]
+  (if (= :numeric (:kind n))
+    (bit-or (bit-shift-left (:format n 0) 24) (:digits n (:size n)))
+    (:size n)))
+
 (defn- link
   "Turns the flat level-numbered entry list into a vector of nodes with :parent/:children; node 0 is the root."
   [entries]
@@ -57,7 +90,10 @@
           (loop [[k & ks] kids, nodes nodes, cur offset, done []]
             (if (nil? k)
               (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
-              (let [kn (nodes k)
+              (let [nodes (if (and (:usage n) (not (:usage (nodes k))))
+                            (assoc-in nodes [k :usage] (:usage n))
+                            nodes)
+                    kn (nodes k)
                     fd-sibling (when (:fd kn) (some #(when (= (:fd kn) (:fd (nodes %))) %) done))
                     start (cond (:redefines kn) (sibling-offset nodes done (:redefines kn))
                                 fd-sibling (:offset (nodes fd-sibling))
@@ -66,7 +102,7 @@
                     end (+ start (* (:size (nodes k)) (or (:occurs kn) 1)))]
                 (recur ks nodes (max cur end) (conj done k))))))
       (if (:pic n)
-        (update nodes id merge (classify-pic (:pic n)) {:offset offset})
+        (update nodes id merge (apply-usage n (classify-pic (:pic n))) {:offset offset})
         (fail (str "Elementary item " (:name n) " needs a PICTURE") {:name (:name n)})))))
 
 (defn- add-dims [nodes id dims]
@@ -122,11 +158,14 @@
 (def fig-byte {:zero 48 :space 32 :high 255 :low 0 :quote 34})
 
 (defn- write-literal! [^bytes bs n off lit]
-  (let [size (int (:size n))]
+  (let [size (int (num-len n))]
     (case (:t lit)
-      :fig (if (and (= :zero (:v lit)) (= :edited (:kind n)))
+      :fig (cond
+             (and (= :zero (:v lit)) (= :edited (:kind n)))
              (Rt/setEdited bs off size BigDecimal/ZERO ^String (:mask n))
-             (Rt/fill bs off size (int (fig-byte (:v lit)))))
+             (and (= :zero (:v lit)) (= :numeric (:kind n)))
+             (Rt/setNum bs off size BigDecimal/ZERO (int (:scale n)) (boolean (:signed n)) false)
+             :else (Rt/fill bs off size (int (fig-byte (:v lit)))))
       :num (case (:kind n)
              :numeric (Rt/setNum bs off size (BigDecimal. ^String (:v lit)) (int (:scale n)) (boolean (:signed n)) false)
              :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:mask n))

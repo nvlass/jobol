@@ -73,7 +73,19 @@
 
 ;; ---------------------------------------------------------------- operands
 
-(declare emit-num emit-str)
+(declare emit-num emit-str emit-fn)
+
+(def ^:private fn-kinds
+  "Intrinsic functions by argument and result type."
+  {"INTEGER" :num-num "INTEGER-PART" :num-num "ABS" :num-num "MOD" :num-num "REM" :num-num
+   "SQRT" :num-num "MAX" :num-num "MIN" :num-num "SUM" :num-num
+   "LENGTH" :str-num "NUMVAL" :str-num "NUMVAL-C" :str-num "ORD" :str-num
+   "UPPER-CASE" :str-str "LOWER-CASE" :str-str "TRIM" :str-str "REVERSE" :str-str "CHAR" :str-str
+   "CONCATENATE" :str-str "CURRENT-DATE" :str-str})
+
+(defn- fn-kind [ctx e]
+  (or (fn-kinds (:name e)) (throw (ex-info (str "FUNCTION " (:name e) " is not supported")
+                                           {:type :semantic-error :origin (:origin ctx)}))))
 
 (defn- field-kind [n ref] (if (:refmod ref) :alnum (:kind n)))
 
@@ -86,6 +98,7 @@
     :fig :fig
     (:bin :neg) :numeric
     :local (:kind e)
+    :fn (if (= :str-str (fn-kind ctx e)) :alnum :numeric)
     :ref (let [k (field-kind (data/resolve-data (:data ctx) e) e)]
            (if (= k :edited) :alnum k))))
 
@@ -134,7 +147,7 @@
           (if ln
             (do (emit-num ctx ln) (push-int ctx (:size n)) (rt ctx "rmLen" (str "(" BD BD "I)I")))
             (do (push-int ctx (:size n)) (rt ctx "rmRest" (str "(" BD "I)I")))))
-      (push-int ctx (:size n)))
+      (push-int ctx (data/num-len n)))
     n))
 
 (defn- emit-num
@@ -155,6 +168,9 @@
                :mul (bd-call ctx "multiply" (str "(" BD ")" BD))
                :div (rt ctx "div" (str "(" BD BD ")" BD))
                :pow (rt ctx "pow" (str "(" BD BD ")" BD))))
+    :fn (if (= :str-str (fn-kind ctx e))
+          (do (emit-fn ctx e) (rt ctx "strToNum" (str "(" STR ")" BD)))
+          (emit-fn ctx e))
     :ref (if (= :numeric (kind ctx e))
            (let [n (emit-loc ctx e)]
              (push-int ctx (:scale n))
@@ -173,6 +189,12 @@
     :local (do (var-insn ctx Opcodes/ALOAD (:idx e))
                (when (= :numeric (:kind e)) (bd-call ctx "toPlainString" (str "()" STR))))
     (:bin :neg) (do (emit-num ctx e) (bd-call ctx "toPlainString" (str "()" STR)))
+    :fn (do (emit-fn ctx e)
+            (when-not (= :str-str (fn-kind ctx e)) (bd-call ctx "toPlainString" (str "()" STR)))
+            (when-let [[st ln] (:refmod e)]
+              (emit-num ctx st)
+              (if ln (emit-num ctx ln) (insn ctx Opcodes/ACONST_NULL))
+              (rt ctx "substr" (str "(" STR BD BD ")" STR))))
     :ref (let [n (emit-loc ctx e)]
            (if (and (= :numeric (field-kind n e)) (not= mode :raw))
              (do (push-int ctx (:scale n))
@@ -180,9 +202,37 @@
                  (if (= mode :display)
                    (rt ctx "displayNum" (str "([BIIIZ)" STR))
                    (do (rt ctx "getNum" (str "([BIIIZ)" BD))
-                       (push-int ctx (:size n))
+                       (push-int ctx (:digits n))
                        (rt ctx "numToStr" (str "(" BD "I)" STR)))))
              (rt ctx "getStr" (str "([BII)" STR))))))
+
+(defn- push-array
+  "Pushes a new array of the given element type (internal name), filled by calling emit on each x."
+  [ctx elem-type xs emit]
+  (push-int ctx (count xs))
+  (.visitTypeInsn (mv ctx) Opcodes/ANEWARRAY elem-type)
+  (doseq [[i x] (map-indexed vector xs)]
+    (insn ctx Opcodes/DUP)
+    (push-int ctx i)
+    (emit x)
+    (insn ctx Opcodes/AASTORE)))
+
+(defn- emit-fn
+  "Pushes a function's result: a BigDecimal for numeric functions, a String otherwise."
+  [ctx {:keys [name args] :as e}]
+  (let [k (fn-kind ctx e)
+        single-ref (and (= 1 (count args)) (= :ref (:t (first args))) (not (:refmod (first args)))
+                        (data/resolve-data (:data ctx) (first args)))]
+    (if (and (= name "LENGTH") single-ref)
+      (do (ldc ctx (str (:size single-ref))) (rt ctx "num" (str "(" STR ")" BD)))
+      (do (ldc ctx name)
+          (if (= k :num-num)
+            (push-array ctx "java/math/BigDecimal" args #(emit-num ctx %))
+            (push-array ctx "java/lang/String" args #(if (= :kw (:t %)) (ldc ctx (:v %)) (emit-str ctx % :move))))
+          (case k
+            :num-num (rt ctx "numFn" (str "(" STR "[" BD ")" BD))
+            :str-num (rt ctx "strNumFn" (str "(" STR "[" STR ")" BD))
+            :str-str (rt ctx "strFn" (str "(" STR "[" STR ")" STR)))))))
 
 (defn- store-num
   "Stack: mem off len BigDecimal."
@@ -567,7 +617,7 @@
                        rel (- (:offset n) (:offset (:area sort-file)))]
                    (when (or (neg? rel) (> (+ rel (:size n)) (:size (:area sort-file))))
                      (fail ctx (str "Sort key " (:name ref) " is not part of " (:name sort-file))))
-                   [rel (:size n) (if descending 1 0)
+                   [rel (data/num-len n) (if descending 1 0)
                     (if (= :numeric (:kind n)) 1 0) (or (:scale n) 0) (if (:signed n) 1 0)]))
                keys)))
 
@@ -685,7 +735,7 @@
     (var-insn ctx Opcodes/ISTORE rc)
     (let [n (emit-loc ctx return-code-ref)]
       (insn ctx Opcodes/POP)
-      (push-int ctx (:size n))
+      (push-int ctx (data/num-len n))
       (var-insn ctx Opcodes/ILOAD rc)
       (insn ctx Opcodes/I2L)
       (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC "java/math/BigDecimal" "valueOf" (str "(J)" BD) false)
@@ -793,7 +843,7 @@
   (if at
     (let [digits (if (= :num (:t at))
                    (count (re-seq #"[0-9]" (:v at)))
-                   (:size (data/resolve-data (:data ctx) at)))]
+                   (let [n (data/resolve-data (:data ctx) at)] (:digits n (:size n))))]
       (push-screen-int ctx at 0) (push-bool ctx (> digits 4)) (rt ctx "atLine" "(IZ)I")
       (push-screen-int ctx at 0) (push-bool ctx (> digits 4)) (rt ctx "atCol" "(IZ)I"))
     (do (push-screen-int ctx line 0)
@@ -817,7 +867,7 @@
   "Characters an ACCEPT AT field takes: the item's size, plus room for a sign and a decimal point."
   [n k]
   (if (= k :numeric)
-    (+ (:size n) (if (:signed n) 1 0) (if (pos? (or (:scale n) 0)) 1 0))
+    (+ (:digits n) (if (:signed n) 1 0) (if (pos? (or (:scale n) 0)) 1 0))
     (:size n)))
 
 (defn- gen-accept-at [ctx {:keys [dst spec]}]
@@ -833,6 +883,151 @@
       (emit-str ctx dst :move))
     (rt ctx "acceptAt" (str "(IIIIIII" STR ")" STR))
     (store-str ctx n k)))
+
+;; ---------------------------------------------------------------- STRING / UNSTRING / INSPECT
+
+(defn- push-int->bd [ctx push]
+  (push)
+  (insn ctx Opcodes/I2L)
+  (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC "java/math/BigDecimal" "valueOf" (str "(J)" BD) false))
+
+(defn- gen-store-int [ctx ref push]
+  (let [n (emit-loc ctx ref)]
+    (push-int->bd ctx push)
+    (store-num ctx n (field-kind n ref) false)))
+
+(defn- gen-add-int [ctx ref push]
+  (let [n (emit-loc ctx ref)]
+    (emit-num ctx ref)
+    (push-int->bd ctx push)
+    (bd-call ctx "add" (str "(" BD ")" BD))
+    (store-num ctx n (field-kind n ref) false)))
+
+(defn- gen-overflow [ctx push-flag on-overflow not-on-overflow]
+  (when (or on-overflow not-on-overflow)
+    (let [no (Label.) end (Label.)]
+      (push-flag)
+      (jump ctx Opcodes/IFEQ no)
+      (gen-stmts ctx on-overflow)
+      (jump ctx Opcodes/GOTO end)
+      (mark ctx no)
+      (gen-stmts ctx not-on-overflow)
+      (mark ctx end))))
+
+(defn- push-pointer [ctx pointer]
+  (if pointer
+    (do (emit-num ctx pointer) (rt ctx "toInt" (str "(" BD ")I")))
+    (push-int ctx 1)))
+
+(defn- gen-string [ctx {:keys [groups target pointer on-overflow not-on-overflow]}]
+  (let [items (for [g groups, src (:sources g)] [src (:delim g)])
+        r (new-local ctx :int)]
+    (emit-loc ctx target)
+    (push-array ctx "java/lang/String" (map first items) #(emit-str ctx % :move))
+    (push-array ctx "java/lang/String" (map second items)
+                #(if (= :size %) (insn ctx Opcodes/ACONST_NULL) (emit-str ctx % :move)))
+    (push-pointer ctx pointer)
+    (rt ctx "stringInto" (str "([BII[" STR "[" STR "I)I"))
+    (var-insn ctx Opcodes/ISTORE r)
+    (when pointer
+      (gen-store-int ctx pointer #(do (var-insn ctx Opcodes/ILOAD r) (insn ctx Opcodes/ICONST_1) (insn ctx Opcodes/IUSHR))))
+    (gen-overflow ctx #(do (var-insn ctx Opcodes/ILOAD r) (insn ctx Opcodes/ICONST_1) (insn ctx Opcodes/IAND))
+                  on-overflow not-on-overflow)))
+
+(defn- gen-unstring [ctx {:keys [src delims targets pointer tallying on-overflow not-on-overflow]}]
+  (let [n (count targets)
+        [parts found counts res] (repeatedly 4 #(new-local ctx :obj))
+        load (fn [arr i op] (var-insn ctx Opcodes/ALOAD arr) (push-int ctx i) (insn ctx op))
+        res-at (fn [i] #(load res i Opcodes/IALOAD))]
+    (emit-str ctx src :move)
+    (push-array ctx "java/lang/String" (map :e delims) #(emit-str ctx % :move))
+    (push-int ctx (count delims))
+    (.visitIntInsn (mv ctx) Opcodes/NEWARRAY Opcodes/T_BOOLEAN)
+    (doseq [[i d] (map-indexed vector delims) :when (:all d)]
+      (insn ctx Opcodes/DUP) (push-int ctx i) (insn ctx Opcodes/ICONST_1) (insn ctx Opcodes/BASTORE))
+    (push-int-array ctx (for [t targets :let [tn (data/resolve-data (:data ctx) (:target t))]]
+                          (:digits tn (:size tn))))
+    (push-pointer ctx pointer)
+    (push-int ctx n) (.visitTypeInsn (mv ctx) Opcodes/ANEWARRAY "java/lang/String")
+    (insn ctx Opcodes/DUP) (var-insn ctx Opcodes/ASTORE parts)
+    (push-int ctx n) (.visitTypeInsn (mv ctx) Opcodes/ANEWARRAY "java/lang/String")
+    (insn ctx Opcodes/DUP) (var-insn ctx Opcodes/ASTORE found)
+    (push-int ctx n) (.visitIntInsn (mv ctx) Opcodes/NEWARRAY Opcodes/T_INT)
+    (insn ctx Opcodes/DUP) (var-insn ctx Opcodes/ASTORE counts)
+    (rt ctx "unstring" (str "(" STR "[" STR "[Z[II[" STR "[" STR "[I)[I"))
+    (var-insn ctx Opcodes/ASTORE res)
+    (doseq [[i t] (map-indexed vector targets)]
+      (let [skip (Label.)]
+        ((res-at 0)) (push-int ctx i) (jump ctx Opcodes/IF_ICMPLE skip)
+        (let [tn (emit-loc ctx (:target t))]
+          (load parts i Opcodes/AALOAD)
+          (store-str ctx tn (field-kind tn (:target t))))
+        (when-let [d (:delimiter-in t)]
+          (let [dn (emit-loc ctx d)]
+            (load found i Opcodes/AALOAD)
+            (store-str ctx dn (field-kind dn d))))
+        (when-let [c (:count-in t)]
+          (gen-store-int ctx c #(load counts i Opcodes/IALOAD)))
+        (mark ctx skip)))
+    (when pointer (gen-store-int ctx pointer (res-at 1)))
+    (when tallying (gen-add-int ctx tallying (res-at 0)))
+    (gen-overflow ctx (res-at 2) on-overflow not-on-overflow)))
+
+(def ^:private inspect-modes {:characters 0 :all 1 :leading 2 :first 3})
+
+(defn- push-region [ctx regions which]
+  (if-let [e (some #(when (= which (:ba %)) (:e %)) regions)]
+    (emit-str ctx e :move)
+    (insn ctx Opcodes/ACONST_NULL)))
+
+(defn- gen-inspect [ctx {:keys [subject tallying replacing converting]}]
+  (let [m (mv ctx)
+        push-opt #(if % (emit-str ctx % :move) (insn ctx Opcodes/ACONST_NULL))]
+    (if converting
+      (let [{:keys [from to regions]} converting]
+        (emit-loc ctx subject)
+        (emit-str ctx subject :raw)
+        (emit-str ctx from :move)
+        (emit-str ctx to :move)
+        (push-region ctx regions :before)
+        (push-region ctx regions :after)
+        (.visitMethodInsn m Opcodes/INVOKESTATIC "jobol/rt/Inspect" "convert" (str "(" STR STR STR STR STR ")" STR) false)
+        (rt ctx "setStr" (str "([BII" STR ")V")))
+      (let [insp (new-local ctx :obj)
+            add-op (fn [counter {:keys [mode pattern by regions]}]
+                     (var-insn ctx Opcodes/ALOAD insp)
+                     (push-int ctx (inspect-modes mode))
+                     (push-opt pattern)
+                     (push-opt by)
+                     (push-int ctx counter)
+                     (push-region ctx regions :before)
+                     (push-region ctx regions :after)
+                     (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "op"
+                                       (str "(I" STR STR "I" STR STR ")Ljobol/rt/Inspect;") false)
+                     (insn ctx Opcodes/POP))]
+        (.visitTypeInsn m Opcodes/NEW "jobol/rt/Inspect")
+        (insn ctx Opcodes/DUP)
+        (emit-str ctx subject :raw)
+        (.visitMethodInsn m Opcodes/INVOKESPECIAL "jobol/rt/Inspect" "<init>" (str "(" STR ")V") false)
+        (var-insn ctx Opcodes/ASTORE insp)
+        (doseq [[ci clause] (map-indexed vector tallying), op (:ops clause)]
+          (add-op ci op))
+        (doseq [op replacing]
+          (add-op -1 op))
+        (when (seq tallying)
+          (let [arr (new-local ctx :obj)]
+            (var-insn ctx Opcodes/ALOAD insp)
+            (push-int ctx (count tallying))
+            (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "tally" "(I)[I" false)
+            (var-insn ctx Opcodes/ASTORE arr)
+            (doseq [[ci clause] (map-indexed vector tallying)]
+              (gen-add-int ctx (:counter clause)
+                           #(do (var-insn ctx Opcodes/ALOAD arr) (push-int ctx ci) (insn ctx Opcodes/IALOAD))))))
+        (when (seq replacing)
+          (emit-loc ctx subject)
+          (var-insn ctx Opcodes/ALOAD insp)
+          (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "replace" (str "()" STR) false)
+          (rt ctx "setStr" (str "([BII" STR ")V")))))))
 
 (defn- gen-stmt* [ctx s]
   (case (:op s)
@@ -872,6 +1067,9 @@
     :stop (gen-stop-run ctx)
     :goback (gen-return ctx)
     :call (gen-call-program ctx s)
+    :string (gen-string ctx s)
+    :unstring (gen-unstring ctx s)
+    :inspect (gen-inspect ctx s)
     :cancel (gen-cancel ctx s)
     :open (gen-open ctx s)
     :read (gen-read ctx s)
@@ -1022,13 +1220,14 @@
 
 (defn- fields-descriptor
   "The FIELDS constant read by jobol.rt.Program: one tab-separated line per data item in tree order:
-  depth, name, offset, size, kind (g/n/x/e), scale, signed, occurs, edit mask."
+  depth, name, offset, size, kind (g/n/x/e), scale, signed, occurs, edit mask, numeric length spec."
   [{:keys [nodes]}]
   (letfn [(lines [id depth]
             (let [n (nodes id)]
               (cons (str/join "\t" [depth (or (:name n) "") (:offset n) (:size n)
                                     ({:group "g" :numeric "n" :alnum "x" :edited "e"} (:kind n))
-                                    (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:mask n) "")])
+                                    (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:mask n) "")
+                                    (data/num-len n)])
                     (mapcat #(lines % (inc depth)) (:children n)))))]
     (str/join "\n" (mapcat #(lines % 0) (:children (nodes 0))))))
 
@@ -1157,7 +1356,7 @@
       (.visitCode m)
       (.visitTryCatchBlock m start end on-stop "jobol/rt/StopRun")
       (.visitTryCatchBlock m start end on-error nil)
-      (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (:size rc)) (push-zero ctx)
+      (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (data/num-len rc)) (push-zero ctx)
       (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc)) (push-bool ctx false)
       (rt ctx "setNum" (str "([BII" BD "IZZ)V"))
       (doseq [[i id] (map-indexed vector using)]
@@ -1173,7 +1372,7 @@
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "body" "()V" false)
       (mark ctx end)
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
-      (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (:size rc))
+      (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (data/num-len rc))
       (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc))
       (rt ctx "getNum" (str "([BIIIZ)" BD))
       (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "java/math/BigDecimal" "intValue" "()I" false)
@@ -1197,7 +1396,7 @@
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "run" "()V" false)
       ;; like a DOS program's ERRORLEVEL: a non-zero RETURN-CODE becomes the exit status
       (let [ctx {:mv m :cls cls} done (Label.)]
-        (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (:size rc))
+        (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (data/num-len rc))
         (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc))
         (rt ctx "getNum" (str "([BIIIZ)" BD))
         (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "java/math/BigDecimal" "intValue" "()I" false)

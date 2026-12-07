@@ -97,7 +97,72 @@ public final class Rt {
         return new BigDecimal(lit);
     }
 
+    // Numeric "len" arguments are (format << 24) | digits: format 0 = DISPLAY (zoned, digits = bytes),
+    // 1 = COMP-3 packed decimal, 2 = COMP/BINARY (big-endian, truncated to the PICTURE's digits),
+    // 3 = COMP-5 (big-endian, truncated only by the binary size).
+    private static final int DIGITS = 0xFFFFFF;
+
+    public static int byteLen(int len) {
+        int d = len & DIGITS;
+        switch (len >>> 24) {
+            case 0: return d;
+            case 1: return d / 2 + 1;
+            default: return d <= 4 ? 2 : d <= 9 ? 4 : 8;
+        }
+    }
+
+    private static BigDecimal getPacked(byte[] m, int off, int digits, int scale, boolean signed) {
+        int n = digits / 2 + 1;
+        long u = 0;
+        for (int i = 0; i < n; i++) {
+            int b = m[off + i] & 0xFF;
+            int hi = b >> 4, lo = b & 0xF;
+            u = u * 10 + (hi > 9 ? 0 : hi);
+            if (i < n - 1) u = u * 10 + (lo > 9 ? 0 : lo);
+        }
+        int sign = m[off + n - 1] & 0xF;
+        BigDecimal v = BigDecimal.valueOf(u, scale);
+        return signed && (sign == 0xD || sign == 0xB) ? v.negate() : v;
+    }
+
+    private static void setPacked(byte[] m, int off, int digits, BigInteger u, boolean signed) {
+        int n = digits / 2 + 1;
+        String d = u.abs().mod(BigInteger.TEN.pow(digits)).toString();
+        d = "0".repeat(2 * n - 1 - d.length()) + d;
+        boolean neg = signed && u.signum() < 0 && !d.chars().allMatch(c -> c == '0');
+        int sign = !signed ? 0xF : neg ? 0xD : 0xC;
+        for (int i = 0; i < n; i++) {
+            int hi = d.charAt(2 * i) - '0';
+            int lo = i < n - 1 ? d.charAt(2 * i + 1) - '0' : sign;
+            m[off + i] = (byte) (hi << 4 | lo);
+        }
+    }
+
+    private static BigDecimal getBinary(byte[] m, int off, int bytes, int scale, boolean signed) {
+        byte[] b = Arrays.copyOfRange(m, off, off + bytes);
+        return new BigDecimal(signed ? new BigInteger(b) : new BigInteger(1, b), scale);
+    }
+
+    private static void setBinary(byte[] m, int off, int digits, BigInteger u, boolean signed, boolean byDigits) {
+        int n = digits <= 4 ? 2 : digits <= 9 ? 4 : 8;
+        if (!signed) u = u.abs();
+        if (byDigits) {
+            BigInteger lim = BigInteger.TEN.pow(digits);
+            u = u.signum() < 0 ? u.negate().mod(lim).negate() : u.mod(lim);
+        }
+        byte[] b = u.toByteArray();
+        for (int i = 0; i < n; i++) {
+            int src = b.length - n + i;
+            m[off + i] = src >= 0 ? b[src] : (byte) (u.signum() < 0 ? 0xFF : 0);
+        }
+    }
+
     public static BigDecimal getNum(byte[] m, int off, int len, int scale, boolean signed) {
+        switch (len >>> 24) {
+            case 0: break;
+            case 1: return getPacked(m, off, len & DIGITS, scale, signed);
+            default: return getBinary(m, off, byteLen(len), scale, signed);
+        }
         char[] d = new char[len];
         boolean neg = false;
         for (int i = 0; i < len; i++) {
@@ -111,6 +176,11 @@ public final class Rt {
 
     public static void setNum(byte[] m, int off, int len, BigDecimal v, int scale, boolean signed, boolean rounded) {
         BigInteger u = v.setScale(scale, rounded ? RoundingMode.HALF_UP : RoundingMode.DOWN).unscaledValue();
+        switch (len >>> 24) {
+            case 0: break;
+            case 1: setPacked(m, off, len & DIGITS, u, signed); return;
+            default: setBinary(m, off, len & DIGITS, u, signed, (len >>> 24) == 2); return;
+        }
         String digits = u.abs().toString();
         if (digits.length() > len) digits = digits.substring(digits.length() - len);
         int pad = len - digits.length();
@@ -125,10 +195,11 @@ public final class Rt {
     }
 
     public static String getStr(byte[] m, int off, int len) {
-        return new String(m, off, len, StandardCharsets.ISO_8859_1);
+        return new String(m, off, byteLen(len), StandardCharsets.ISO_8859_1);
     }
 
     public static void setStr(byte[] m, int off, int len, String s) {
+        len = byteLen(len);
         byte[] b = s.getBytes(StandardCharsets.ISO_8859_1);
         int n = Math.min(len, b.length);
         System.arraycopy(b, 0, m, off, n);
@@ -136,16 +207,19 @@ public final class Rt {
     }
 
     public static void fill(byte[] m, int off, int len, int b) {
+        len = byteLen(len);
         for (int i = 0; i < len; i++) m[off + i] = (byte) b;
     }
 
     public static void copyIn(byte[] m, int off, int len, String tpl) {
+        len = byteLen(len);
         byte[] b = tpl.getBytes(StandardCharsets.ISO_8859_1);
         System.arraycopy(b, 0, m, off, Math.min(len, b.length));
     }
 
     public static String displayNum(byte[] m, int off, int len, int scale, boolean signed) {
         BigDecimal v = getNum(m, off, len, scale, signed);
+        len &= DIGITS;
         StringBuilder sb = new StringBuilder(len + 2);
         if (signed) sb.append(v.signum() < 0 ? '-' : '+');
         String d = pad(v.unscaledValue().abs().toString(), len);
@@ -364,6 +438,139 @@ public final class Rt {
         return fieldLen - start.intValue() + 1;
     }
 
+    // ---------------------------------------------------------------- STRING / UNSTRING
+
+    // STRING parts DELIMITED BY delims (null = SIZE) INTO the field at m/off/len, from 1-based ptr.
+    // Returns (new pointer << 1) | overflow.
+    public static int stringInto(byte[] m, int off, int len, String[] parts, String[] delims, int ptr) {
+        len = byteLen(len);
+        int p = ptr - 1;
+        if (p < 0 || p >= len) return (ptr << 1) | 1;
+        boolean overflow = false;
+        outer:
+        for (int i = 0; i < parts.length; i++) {
+            String t = parts[i];
+            if (delims[i] != null && !delims[i].isEmpty()) {
+                int k = t.indexOf(delims[i]);
+                if (k >= 0) t = t.substring(0, k);
+            }
+            for (int j = 0; j < t.length(); j++) {
+                if (p >= len) { overflow = true; break outer; }
+                m[off + p++] = (byte) t.charAt(j);
+            }
+        }
+        return ((p + 1) << 1) | (overflow ? 1 : 0);
+    }
+
+    // UNSTRING src: fills parts/foundDelims/counts per receiving field and returns
+    // {fields filled, new pointer, overflow (0/1)}. Without delimiters each field takes sizes[i] characters.
+    public static int[] unstring(String src, String[] delims, boolean[] all, int[] sizes, int ptr,
+                                 String[] parts, String[] foundDelims, int[] counts) {
+        int pos = ptr - 1, filled = 0;
+        if (pos < 0 || pos >= src.length()) return new int[] {0, ptr, 1};
+        while (filled < parts.length && pos < src.length()) {
+            int bestAt = -1, bestDelim = -1;
+            if (delims.length == 0) {
+                int end = Math.min(src.length(), pos + sizes[filled]);
+                parts[filled] = src.substring(pos, end);
+                foundDelims[filled] = "";
+                counts[filled] = end - pos;
+                pos = end;
+                filled++;
+                continue;
+            }
+            for (int at = pos; at < src.length() && bestAt < 0; at++) {
+                for (int d = 0; d < delims.length; d++) {
+                    if (!delims[d].isEmpty() && src.startsWith(delims[d], at)) { bestAt = at; bestDelim = d; break; }
+                }
+            }
+            int end = bestAt < 0 ? src.length() : bestAt;
+            parts[filled] = src.substring(pos, end);
+            counts[filled] = end - pos;
+            if (bestAt < 0) {
+                foundDelims[filled] = "";
+                pos = src.length();
+            } else {
+                String d = delims[bestDelim];
+                foundDelims[filled] = d;
+                pos = end + d.length();
+                if (all[bestDelim]) while (src.startsWith(d, pos)) pos += d.length();
+            }
+            filled++;
+        }
+        return new int[] {filled, pos + 1, pos < src.length() ? 1 : 0};
+    }
+
+    // ---------------------------------------------------------------- intrinsic functions
+
+    public static BigDecimal numFn(String name, BigDecimal[] a) {
+        switch (name) {
+            case "INTEGER": return a[0].setScale(0, RoundingMode.FLOOR);
+            case "INTEGER-PART": return a[0].setScale(0, RoundingMode.DOWN);
+            case "ABS": return a[0].abs();
+            case "MOD": return a[0].subtract(a[1].multiply(a[0].divide(a[1], 0, RoundingMode.FLOOR)));
+            case "REM": return a[0].subtract(a[1].multiply(a[0].divide(a[1], 0, RoundingMode.DOWN)));
+            case "SQRT": return a[0].sqrt(MathContext.DECIMAL128);
+            case "MAX": { BigDecimal r = a[0]; for (BigDecimal x : a) if (x.compareTo(r) > 0) r = x; return r; }
+            case "MIN": { BigDecimal r = a[0]; for (BigDecimal x : a) if (x.compareTo(r) < 0) r = x; return r; }
+            case "SUM": { BigDecimal r = BigDecimal.ZERO; for (BigDecimal x : a) r = r.add(x); return r; }
+            default: throw new IllegalArgumentException("FUNCTION " + name);
+        }
+    }
+
+    public static BigDecimal strNumFn(String name, String[] a) {
+        switch (name) {
+            case "LENGTH": return BigDecimal.valueOf(a[0].length());
+            case "NUMVAL": case "NUMVAL-C": return numval(a[0]);
+            case "ORD": return BigDecimal.valueOf((a[0].isEmpty() ? 0 : a[0].charAt(0) & 0xFF) + 1);
+            default: throw new IllegalArgumentException("FUNCTION " + name);
+        }
+    }
+
+    private static BigDecimal numval(String s) {
+        String t = s.strip().replace(",", "").replace("$", "").replace(" ", "");
+        boolean neg = false;
+        if (t.endsWith("CR") || t.endsWith("DB")) { neg = true; t = t.substring(0, t.length() - 2); }
+        if (t.endsWith("-")) { neg = true; t = t.substring(0, t.length() - 1); }
+        if (t.endsWith("+")) t = t.substring(0, t.length() - 1);
+        if (t.isEmpty()) return BigDecimal.ZERO;
+        try {
+            BigDecimal v = new BigDecimal(t);
+            return neg ? v.negate() : v;
+        } catch (NumberFormatException e) {
+            return BigDecimal.ZERO;
+        }
+    }
+
+    public static String strFn(String name, String[] a) {
+        switch (name) {
+            case "UPPER-CASE": return a[0].toUpperCase();
+            case "LOWER-CASE": return a[0].toLowerCase();
+            case "REVERSE": return new StringBuilder(a[0]).reverse().toString();
+            case "TRIM":
+                if (a.length > 1 && a[1].equals("LEADING")) return a[0].stripLeading();
+                if (a.length > 1 && a[1].equals("TRAILING")) return a[0].stripTrailing();
+                return a[0].strip();
+            case "CHAR": return String.valueOf((char) (strToNum(a[0]).intValue() - 1));
+            case "CONCATENATE": return String.join("", a);
+            case "CURRENT-DATE": {
+                java.time.ZonedDateTime t = java.time.ZonedDateTime.now();
+                int offMin = t.getOffset().getTotalSeconds() / 60;
+                return String.format("%04d%02d%02d%02d%02d%02d%02d%c%02d%02d", t.getYear(), t.getMonthValue(),
+                    t.getDayOfMonth(), t.getHour(), t.getMinute(), t.getSecond(), t.getNano() / 10_000_000,
+                    offMin < 0 ? '-' : '+', Math.abs(offMin) / 60, Math.abs(offMin) % 60);
+            }
+            default: throw new IllegalArgumentException("FUNCTION " + name);
+        }
+    }
+
+    // Reference modification of a function result: FUNCTION CURRENT-DATE(1:8).
+    public static String substr(String s, BigDecimal start, BigDecimal len) {
+        int st = rmStart(start, s.length());
+        int n = len == null ? rmRest(start, s.length()) : rmLen(start, len, s.length());
+        return s.substring(st, st + n);
+    }
+
     // ---------------------------------------------------------------- CALL
 
     private static final java.util.Map<String, Class<?>> PROGRAMS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -447,6 +654,7 @@ public final class Rt {
     }
 
     public static byte[] copyBytes(byte[] m, int off, int len) {
+        len = byteLen(len);
         return Arrays.copyOfRange(m, off, off + len);
     }
 

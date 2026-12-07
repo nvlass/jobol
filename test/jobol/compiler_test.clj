@@ -542,3 +542,116 @@
     (let [screens (cob/run-screens (cob/load-program "examples/menu.cbl") ["2" "GRACE HOPPER" "" "1" "9"])]
       (is (re-find #"NAME : GRACE HOPPER\s+LIMIT:  1,500.00" (nth screens 4)))
       (is (= "GOODBYE" (last screens))))))
+
+(defn- free-program [ws & proc]
+  (str/join "\n" (concat [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                          "DATA DIVISION." "WORKING-STORAGE SECTION."]
+                         ws ["PROCEDURE DIVISION."] proc)))
+
+(defn- storage-hex [^Program p from to]
+  (let [^bytes ws (.get (.getField (.programClass p) "WS") nil)]
+    (str/join " " (map #(format "%02X" (bit-and % 0xFF)) (take (- to from) (drop from ws))))))
+
+(deftest packed-and-binary-storage
+  (let [p (cob/load-source (free-program ["01 P PIC S9(5)V99 COMP-3 VALUE 123.45."
+                                          "01 N PIC S9(3) PACKED-DECIMAL VALUE -7."
+                                          "01 U PIC 9(4) COMP-3 VALUE 42."
+                                          "01 B PIC S9(4) COMP VALUE -2."
+                                          "01 W PIC 9(9) BINARY VALUE 100000."
+                                          "01 G USAGE COMP-3." "   05 G1 PIC 9." "   05 G2 PIC S99."
+                                          "01 R PIC S9(7)V99 COMP-3."]
+                                         "    COMPUTE R ROUNDED = P * 3 + N / 2"
+                                         "    MOVE 123456 TO B"
+                                         "    MOVE -1 TO G2"
+                                         "    DISPLAY P \" \" N \" \" U \" \" B \" \" W \" \" R."))]
+    (is (= "+00123.45 -007 0042 +3456 000100000 +0000366.85\n" (with-out-str (cob/run p))))
+    (testing "byte layouts match IBM: packed nibbles with C/D/F sign, big-endian binary"
+      (is (= "00 12 34 5C" (storage-hex p 0 4)))
+      (is (= "00 7D" (storage-hex p 4 6)))
+      (is (= "00 04 2F" (storage-hex p 6 9)) "unsigned packed uses an F sign nibble")
+      (is (= "0D 80" (storage-hex p 9 11)) "COMP truncates to the PICTURE's digits (123456 -> 3456)")
+      (is (= "00 01 86 A0" (storage-hex p 11 15)))
+      (is (= "0F 00 1D" (storage-hex p 15 18)) "a group's USAGE applies to its items"))
+    (testing "fields by name read packed values"
+      (is (= {:p 123.45M :n -7M :u 42M :b 3456M :w 100000M :g {:g1 0M :g2 -1M} :r 366.85M}
+             (dissoc (cob/fields p) :return-code)))))
+  (testing "COMP-5 wraps at the binary size instead of the PICTURE"
+    (is (= "-31073\n" (run-src (free-program ["01 C PIC S9(4) COMP-5."] "    MOVE 99999 TO C DISPLAY C."))
+           )))
+  (testing "INITIALIZE and MOVE ZERO write packed zeros, not character zeros"
+    (let [p (cob/load-source (free-program ["01 P PIC S9(3) COMP-3 VALUE 5." "01 Q PIC 9(3) COMP-3 VALUE 5."]
+                                           "    INITIALIZE P MOVE ZERO TO Q."))]
+      (with-out-str (cob/run p))
+      (is (= "00 0C 00 0F" (storage-hex p 0 4)))))
+  (testing "floating point usages are rejected"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"COMP-1 \(floating point\) is not supported"
+                          (c/compile-source (free-program ["01 F PIC 9(3) COMP-1."] "    STOP RUN."))))))
+
+(deftest string-verbs
+  (testing "STRING with POINTER continues where it left off; overflow keeps what fits"
+    (is (= "AB-CD-E|08|OVERFLOW\n"
+           (run-src (free-program ["01 T PIC X(7) VALUE SPACES." "01 P PIC 99 VALUE 1."]
+                                  "    STRING \"AB\" \"-\" DELIMITED BY SIZE INTO T WITH POINTER P"
+                                  "    STRING \"CD-EFG\" DELIMITED BY SIZE INTO T WITH POINTER P"
+                                  "        ON OVERFLOW DISPLAY T \"|\" P \"|OVERFLOW\""
+                                  "        NOT ON OVERFLOW DISPLAY \"NO\" END-STRING.")))))
+  (testing "UNSTRING: DELIMITED BY ALL, numeric receivers, fixed widths without delimiters"
+    (is (= "ONE|0042|3|+0007\nABC|DE\n"
+           (run-src (free-program ["01 S PIC X(20) VALUE \"ONE   42  7\"." "01 A PIC X(3)." "01 B PIC 9(4)."
+                                   "01 N PIC 9 VALUE 0." "01 C PIC S9(4)." "01 F1 PIC X(3)." "01 F2 PIC X(2)."
+                                   "01 R PIC X(7) VALUE \"ABCDEFG\"."]
+                                  "    UNSTRING S DELIMITED BY ALL SPACE INTO A B C TALLYING IN N"
+                                  "    DISPLAY A \"|\" B \"|\" N \"|\" C"
+                                  "    UNSTRING R INTO F1 F2"
+                                  "    DISPLAY F1 \"|\" F2.")))))
+  (testing "UNSTRING leaves receivers it never reaches alone, and reports leftover text as overflow"
+    (is (= "A |ZZ\nP |OVERFLOW\n"
+           (run-src (free-program ["01 X PIC X(2)." "01 Y PIC X(2) VALUE \"ZZ\"."
+                                   "01 S1 PIC X VALUE \"A\"." "01 S2 PIC X(5) VALUE \"P,Q,R\"."]
+                                  "    UNSTRING S1 DELIMITED BY \",\" INTO X Y DISPLAY X \"|\" Y"
+                                  "    UNSTRING S2 DELIMITED BY \",\" INTO X"
+                                  "        ON OVERFLOW DISPLAY X \"|OVERFLOW\" END-UNSTRING.")))))
+  (testing "INSPECT regions: BEFORE/AFTER INITIAL, FIRST, CHARACTERS BY"
+    (is (= "*.,1,2,3**|XX-B-A|2\n"
+           (run-src (free-program ["01 S PIC X(10) VALUE \"A.,1,2,3,A\"." "01 T PIC X(6) VALUE \"AA-B-A\"."
+                                   "01 N PIC 9 VALUE 0."]
+                                  "    INSPECT S REPLACING ALL \"A\" BY \"*\" ALL \",\" BY \"*\" AFTER INITIAL \"3\""
+                                  "    INSPECT T TALLYING N FOR ALL \"A\" BEFORE INITIAL \"-\""
+                                  "    INSPECT T REPLACING CHARACTERS BY \"X\" BEFORE INITIAL \"-\""
+                                  "    DISPLAY S \"|\" T \"|\" N.")))))
+  (testing "INSPECT on a numeric DISPLAY item works on its digits"
+    (is (= "  0042\n"
+           (run-src (free-program ["01 N PIC 9(6) VALUE 42." "01 X PIC X(6)."]
+                                  "    MOVE N TO X"
+                                  "    INSPECT X REPLACING LEADING \"0\" BY SPACE"
+                                  "    INSPECT X REPLACING FIRST \" \" BY \" \""
+                                  "    DISPLAY X(1:2) N(3:4).")))))
+  (testing "functions in expressions, conditions and MOVEs"
+    (is (= "HELLO|5|1.5|Y\n"
+           (run-src (free-program ["01 W PIC X(10) VALUE \"hello\"." "01 U PIC X(5)." "01 L PIC 9." "01 V PIC 9V9."]
+                                  "    MOVE FUNCTION UPPER-CASE(W) TO U"
+                                  "    COMPUTE L = FUNCTION LENGTH(FUNCTION TRIM(W))"
+                                  "    COMPUTE V = FUNCTION NUMVAL(\"3\") / 2"
+                                  "    DISPLAY U \"|\" L \"|\" V \"|\" WITH NO ADVANCING"
+                                  "    IF FUNCTION REVERSE(U) = \"OLLEH\" DISPLAY \"Y\" ELSE DISPLAY \"N\" END-IF.")))))
+  (testing "unknown functions are compile errors"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"FUNCTION FROB is not supported"
+                          (c/compile-source (free-program ["01 X PIC 9."] "    COMPUTE X = FUNCTION FROB(1).")))))
+  (testing "packed numbers sort by value"
+    (is (= "-05 +03 +10 \n"
+           (run-src (str/join "\n" [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                                    "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION." "FILE-CONTROL."
+                                    "    SELECT S ASSIGN TO \"w\"." "DATA DIVISION." "FILE SECTION."
+                                    "SD S." "01 SR." "   05 K PIC S99 COMP-3."
+                                    "WORKING-STORAGE SECTION." "01 D PIC X."
+                                    "PROCEDURE DIVISION." "M."
+                                    "    SORT S ON ASCENDING KEY K INPUT PROCEDURE FEED OUTPUT PROCEDURE SHOW"
+                                    "    DISPLAY \"\" STOP RUN."
+                                    "FEED."
+                                    "    MOVE 10 TO K RELEASE SR MOVE -5 TO K RELEASE SR MOVE 3 TO K RELEASE SR."
+                                    "SHOW."
+                                    "    MOVE \"N\" TO D"
+                                    "    PERFORM UNTIL D = \"Y\""
+                                    "        RETURN S AT END MOVE \"Y\" TO D"
+                                    "            NOT AT END DISPLAY K \" \" WITH NO ADVANCING END-RETURN"
+                                    "    END-PERFORM."]))))))

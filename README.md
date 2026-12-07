@@ -40,8 +40,9 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 
 ## Supported subset
 
-- **Data:** levels 01–49, 77, 88 (multiple values, `THRU`), `PIC` X/A/9/S/V and numeric-edited, `VALUE`, `OCCURS` (nested), `REDEFINES`, `FILLER`, figurative constants. `USAGE` is parsed but every item is stored as DISPLAY.
+- **Data:** levels 01–49, 77, 88 (multiple values, `THRU`), `PIC` X/A/9/S/V and numeric-edited, `VALUE`, `OCCURS` (nested), `REDEFINES`, `FILLER`, figurative constants. `USAGE DISPLAY`; `COMP-3`/`PACKED-DECIMAL` in the IBM layout (two digits per byte, `C`/`D`/`F` sign nibble); `COMP`/`COMP-4`/`BINARY` big-endian, truncated to the PICTURE's digits; `COMP-5` big-endian, truncated only by its binary size. A group's `USAGE` applies to its items. `COMP-1`/`COMP-2` (floating point) are rejected.
 - **Verbs:** `DISPLAY [WITH NO ADVANCING]`, `ACCEPT`, `MOVE`, `INITIALIZE`, `SET … TO TRUE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` (all forms, `GIVING`, `REMAINDER`, `ROUNDED`), `COMPUTE` (with `**`), `IF/ELSE/END-IF` (or period-terminated), `EVALUATE` (subject or `TRUE`, `THRU`, stacked `WHEN`, `OTHER`), `PERFORM` (out-of-line / inline, `THRU`, `TIMES`, `UNTIL`, `VARYING`, `WITH TEST AFTER`), `GO TO`, `EXIT [PERFORM|PARAGRAPH|PROGRAM]`, `CONTINUE`, `STOP RUN`, `GOBACK`.
+- **Strings:** `STRING … DELIMITED BY SIZE|x INTO … [WITH POINTER] [ON OVERFLOW]`, `UNSTRING … [DELIMITED BY [ALL] x [OR …]] INTO r [DELIMITER IN] [COUNT IN] … [WITH POINTER] [TALLYING IN] [ON OVERFLOW]`, `INSPECT … TALLYING | REPLACING | TALLYING … REPLACING | CONVERTING` with `CHARACTERS`, `ALL`, `LEADING`, `FIRST` and `BEFORE`/`AFTER INITIAL`. Intrinsic functions: `LENGTH`, `UPPER-CASE`, `LOWER-CASE`, `TRIM [LEADING|TRAILING]`, `REVERSE`, `CONCATENATE`, `NUMVAL`, `NUMVAL-C`, `ORD`, `CHAR`, `CURRENT-DATE`, `INTEGER`, `INTEGER-PART`, `ABS`, `MOD`, `REM`, `SQRT`, `MAX`, `MIN`, `SUM`, also with reference modification (`FUNCTION CURRENT-DATE(1:8)`).
 - **Programs:** several programs per source file (`END PROGRAM`; nested programs are accepted but become ordinary separate programs). `CALL literal|identifier [USING [BY REFERENCE|CONTENT|VALUE] …] [ON EXCEPTION] [NOT ON EXCEPTION]`, `CANCEL`, `LINKAGE SECTION`, `PROCEDURE DIVISION USING`, `RETURN-CODE` (implicit `S9(4)` unless declared; it is also the process exit status). `BY VALUE` is passed like `BY CONTENT`. A called program keeps its WORKING-STORAGE between calls until `CANCEL`; `STOP RUN` anywhere ends the whole run.
 - **Screen:** `DISPLAY … AT LLCC|LLLCCC | [AT] LINE n COL[UMN] n` (several positioned items per statement) and `ACCEPT item AT …`, with `BLANK SCREEN`, `BLANK LINE`, `ERASE [EOL|EOS]`, `HIGHLIGHT`, `REVERSE-VIDEO`, `BLINK`, `UNDERLINE`, `BELL`, `FOREGROUND-COLOR`/`BACKGROUND-COLOR` 0–7, and for input `UPDATE`, `SECURE`, `PROMPT [char]`, `AUTO`. In a terminal this is ANSI output with field editing in raw mode (via `stty`); with redirected I/O it degrades to plain lines (`-Djobol.screen=ansi|line` forces either). From the REPL or tests a `VirtualScreen` records every screen (see below).
 - **Files:** `SELECT [OPTIONAL] … ASSIGN TO` literal / data-name / external name (`DD_name`, `dd_name` or `name` env var), `ORGANIZATION LINE SEQUENTIAL | [RECORD] SEQUENTIAL | RELATIVE | INDEXED`, `ACCESS MODE SEQUENTIAL | RANDOM | DYNAMIC`, `RECORD KEY`, `ALTERNATE RECORD KEY [WITH DUPLICATES]`, `RELATIVE KEY`, `FILE STATUS`; `FD` with multiple records; `OPEN INPUT/OUTPUT/EXTEND/I-O`, `READ [NEXT] [INTO] [KEY IS]`, `WRITE [FROM] [ADVANCING]`, `REWRITE`, `DELETE`, `START KEY =/>/>=`, `CLOSE`, with `AT END`/`INVALID KEY` and their `NOT` forms. `DECLARATIVES` with `USE AFTER ERROR PROCEDURE ON file | INPUT | OUTPUT | I-O | EXTEND`.
@@ -89,14 +90,12 @@ Output goes to `System.out` unless a `jobol.rt.Console` is installed with `Rt.se
 
 ## Next steps (roughly by value)
 
-1. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
-2. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
-3. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.
-4. **Screens, more:** `SCREEN SECTION` (screen descriptions with `USING`/`FROM`/`TO`), function keys and `CRT STATUS`.
-5. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
-6. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `body()` when it nears the 64 KB method limit.
-7. **Files, remaining:** `READ PREVIOUS`, `START` with partial keys and `<`/`<=`, `REWRITE` of line-sequential files, file locking, a compact on-disk index (today the index is rebuilt on every OPEN), sort spill to disk for large SORTs.
-8. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
+1. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
+2. **Screens, more:** `SCREEN SECTION` (screen descriptions with `USING`/`FROM`/`TO`), function keys and `CRT STATUS`.
+3. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
+4. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `body()` when it nears the 64 KB method limit.
+5. **Files, remaining:** `READ PREVIOUS`, `START` with partial keys and `<`/`<=`, `REWRITE` of line-sequential files, file locking, a compact on-disk index (today the index is rebuilt on every OPEN), sort spill to disk for large SORTs.
+6. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
 
 ## License
 

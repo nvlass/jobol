@@ -24,7 +24,7 @@ public final class Program {
 
     private static final class Node {
         String name;
-        int offset, size, scale, occurs;
+        int offset, size, scale, occurs, spec;
         char kind;
         boolean signed;
         String mask;
@@ -104,8 +104,8 @@ public final class Program {
         }
     }
 
-    // FIELDS: one line per item in tree order: depth, name, offset, size, kind (g/n/x/e), scale,
-    // signed (0/1), occurs (0 = none), edit mask; tab separated.
+    // FIELDS: one line per item in tree order: depth, name, offset, size (bytes), kind (g/n/x/e), scale,
+    // signed (0/1), occurs (0 = none), edit mask, numeric length spec (see Rt.byteLen); tab separated.
     private static Node parse(String fields) {
         Node top = new Node();
         top.kind = 'g';
@@ -126,6 +126,7 @@ public final class Program {
             n.signed = f[6].equals("1");
             n.occurs = Integer.parseInt(f[7]);
             n.mask = f[8];
+            n.spec = f.length > 9 ? Integer.parseInt(f[9]) : n.size;
             while (depths.peek() >= depth) { stack.pop(); depths.pop(); }
             stack.peek().children.add(n);
             stack.push(n);
@@ -153,7 +154,7 @@ public final class Program {
         byte[] m = mem();
         switch (n.kind) {
             case 'g': return readGroup(n, delta, raw);
-            case 'n': return Rt.getNum(m, n.offset + delta, n.size, n.scale, n.signed);
+            case 'n': return Rt.getNum(m, n.offset + delta, n.spec, n.scale, n.signed);
             default: {
                 String s = Rt.getStr(m, n.offset + delta, n.size);
                 return raw ? s : s.stripTrailing();
@@ -189,7 +190,7 @@ public final class Program {
                 else Rt.setStr(m, off, n.size, String.valueOf(v));
                 break;
             case 'n':
-                Rt.setNum(m, off, n.size, decimal(v, path), n.scale, n.signed, false);
+                Rt.setNum(m, off, n.spec, decimal(v, path), n.scale, n.signed, false);
                 break;
             case 'e':
                 if (v instanceof Number) Rt.setEdited(m, off, n.size, decimal(v, path), n.mask);

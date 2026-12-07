@@ -47,6 +47,18 @@
   [x]
   (if (:t x) {:from x} x))
 
+(defn- inspect-patterns
+  "ALL/LEADING/FIRST pattern lists: operands each followed by their BEFORE/AFTER regions; when
+  replacing, operands come in (pattern, replacement) pairs."
+  [mode xs replacing]
+  (let [mode ({"ALL" :all "LEADING" :leading "FIRST" :first} mode)]
+    (loop [[x & more] xs, acc []]
+      (cond
+        (nil? x) acc
+        (:ba x) (recur more (update-in acc [(dec (count acc)) :regions] conj x))
+        replacing (recur (rest more) (conj acc {:mode mode :pattern x :by (first more) :regions []}))
+        :else (recur more (conj acc {:mode mode :pattern x :regions []}))))))
+
 (def ^:private xf
   {:WORD identity
    :compilation-unit (fn [& programs] (vec programs))
@@ -239,6 +251,43 @@
    :on-exception (fn [body] {:on-exception body})
    :not-on-exception (fn [body] {:not-on-exception body})
    :cancel (fn [& targets] {:op :cancel :targets (vec targets)})
+
+   :function-call (fn [nm & xs]
+                    (merge {:t :fn :name nm :args (or (some :args xs) [])} (some #(when (:refmod %) %) xs)))
+   :fn-args (fn [& args] {:args (vec args)})
+   :fn-keyword (fn [k] {:t :kw :v k})
+
+   :string-stmt (fn [& xs]
+                  (let [[groups [target & more]] (split-with :sources xs)]
+                    (apply merge {:op :string :groups (vec groups) :target target} more)))
+   :string-group (fn [& xs] {:sources (vec (butlast xs)) :delim (last xs)})
+   :delim-size (constantly :size)
+   :pointer (fn [r] {:pointer r})
+   :on-overflow (fn [body] {:on-overflow body})
+   :not-on-overflow (fn [body] {:not-on-overflow body})
+
+   :unstring (fn [src & xs]
+               (apply merge {:op :unstring :src src :delims (or (some :delims xs) [])
+                             :targets (vec (filter :target xs))}
+                      (remove #(or (:delims %) (:target %)) xs)))
+   :unstring-delims (fn [& ds] {:delims (vec ds)})
+   :unstring-delim (fn ([e] {:all false :e e}) ([_ e] {:all true :e e}))
+   :all-kw (constantly :all)
+   :unstring-target (fn [r & xs] (apply merge {:target r} xs))
+   :delimiter-in (fn [r] {:delimiter-in r})
+   :count-in (fn [r] {:count-in r})
+   :tallying-in (fn [r] {:tallying r})
+
+   :inspect (fn [r & xs] (apply merge {:op :inspect :subject r} xs))
+   :inspect-tallying (fn [& clauses] {:tallying (vec clauses)})
+   :tally-clause (fn [counter & items] {:counter counter :ops (vec (apply concat items))})
+   :tally-chars (fn [& regions] [{:mode :characters :regions (vec regions)}])
+   :tally-pattern (fn [mode & xs] (inspect-patterns mode xs false))
+   :region (fn [ba e] {:ba (if (= ba "BEFORE") :before :after) :e e})
+   :inspect-replacing (fn [& items] {:replacing (vec (apply concat items))})
+   :repl-chars (fn [by & regions] [{:mode :characters :by by :regions (vec regions)}])
+   :repl-pattern (fn [mode & xs] (inspect-patterns mode xs true))
+   :inspect-converting (fn [from to & regions] {:converting {:from from :to to :regions (vec regions)}})
    :exit-perform (constantly {:op :exit-perform})
    :exit-paragraph (constantly {:op :exit-paragraph})
    :exit (constantly {:op :noop})

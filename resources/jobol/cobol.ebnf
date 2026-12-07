@@ -64,7 +64,9 @@ value-item = literal (<'THRU' | 'THROUGH'> literal)?
 occurs = <'OCCURS'> integer <'TIMES'?>
 redefines = <'REDEFINES'> WORD
 usage = <('USAGE' 'IS'?)?> usage-kind
-usage-kind = 'DISPLAY' | 'COMP' | 'COMP-3' | 'COMP-5' | 'COMPUTATIONAL' | 'COMPUTATIONAL-3'
+usage-kind = 'DISPLAY' | 'COMP' | 'COMP-1' | 'COMP-2' | 'COMP-3' | 'COMP-4' | 'COMP-5' | 'BINARY'
+           | 'COMPUTATIONAL' | 'COMPUTATIONAL-1' | 'COMPUTATIONAL-2' | 'COMPUTATIONAL-3'
+           | 'COMPUTATIONAL-4' | 'COMPUTATIONAL-5' | 'PACKED-DECIMAL'
            | 'BINARY' | 'PACKED-DECIMAL'
 
 (* ---------- PROCEDURE ---------- *)
@@ -87,6 +89,7 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
             | open | close | read | write | rewrite | delete | start
             | sort | merge | release | return
             | call | cancel
+            | string-stmt | unstring | inspect
             | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue
 
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
@@ -176,6 +179,36 @@ on-exception = <'ON'? ('EXCEPTION' | 'OVERFLOW')> stmts
 not-on-exception = <'NOT' 'ON'? ('EXCEPTION' | 'OVERFLOW')> stmts
 cancel = <'CANCEL'> (string-lit | ref)+
 
+string-stmt = <'STRING'> string-group+ <'INTO'> ref pointer?
+              (overflow-handlers (<'END-STRING'> | &'.') | <'END-STRING'?>)
+string-group = operand+ <'DELIMITED' 'BY'?> (delim-size | operand)
+delim-size = <'SIZE'>
+pointer = <'WITH'? 'POINTER'> ref
+<overflow-handlers> = on-overflow not-on-overflow? | not-on-overflow
+on-overflow = <'ON'? 'OVERFLOW'> stmts
+not-on-overflow = <'NOT' 'ON'? 'OVERFLOW'> stmts
+
+unstring = <'UNSTRING'> ref unstring-delims? <'INTO'> unstring-target+ pointer? tallying-in?
+           (overflow-handlers (<'END-UNSTRING'> | &'.') | <'END-UNSTRING'?>)
+unstring-delims = <'DELIMITED' 'BY'?> unstring-delim (<'OR'> unstring-delim)*
+unstring-delim = all-kw? operand
+all-kw = <'ALL'>
+unstring-target = ref delimiter-in? count-in?
+delimiter-in = <'DELIMITER' 'IN'?> ref
+count-in = <'COUNT' 'IN'?> ref
+tallying-in = <'TALLYING' 'IN'?> ref
+
+inspect = <'INSPECT'> ref (inspect-tallying inspect-replacing? | inspect-replacing | inspect-converting)
+inspect-tallying = <'TALLYING'> tally-clause+
+tally-clause = ref <'FOR'> (tally-chars | tally-pattern)+
+tally-chars = <'CHARACTERS'> region*
+tally-pattern = ('ALL' | 'LEADING') (operand region*)+
+region = ('BEFORE' | 'AFTER') <'INITIAL'?> operand
+inspect-replacing = <'REPLACING'> (repl-chars | repl-pattern)+
+repl-chars = <'CHARACTERS' 'BY'> operand region*
+repl-pattern = ('ALL' | 'LEADING' | 'FIRST') (operand <'BY'> operand region*)+
+inspect-converting = <'CONVERTING'> operand <'TO'> operand region*
+
 (* An IF without END-IF is closed by the sentence-ending period. *)
 if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts)? (<'END-IF'> | &'.')
 stmts = statement+
@@ -238,7 +271,10 @@ sign = '+' | '-'
 
 (* ---------- Operands ---------- *)
 
-<operand> = ref | literal
+<operand> = ref | literal | function-call
+function-call = <'FUNCTION'> WORD fn-args? refmod?
+fn-args = <'('> (fn-keyword | arith)* <')'>
+fn-keyword = 'LEADING' | 'TRAILING'
 <literal> = string-lit | number-lit | figurative
 string-lit = #'"(?:[^"]|"")*"' | #"'(?:[^']|'')*'"
 number-lit = #'[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?![0-9A-Z-])'
