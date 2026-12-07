@@ -1,6 +1,6 @@
        IDENTIFICATION DIVISION.
        PROGRAM-ID. ARITH.
-      * Arithmetic verbs, implied decimals, truncation, ROUNDED, editing.
+      * Arithmetic verbs, implied decimals, truncation, ROUNDED, edits.
        DATA DIVISION.
        WORKING-STORAGE SECTION.
        01 A            PIC 9(4)      VALUE 1234.

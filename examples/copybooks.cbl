@@ -1,0 +1,19 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. COPYDEMO.
+      * COPY with OF library, REPLACING, nested COPY, mixed formats.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       COPY CUSTREC IN COPYBOOKS REPLACING ==:PFX:== BY ==CUST==.
+       COPY CUSTREC IN COPYBOOKS REPLACING ==:PFX:== BY ==PREV==.
+       01 TITLE-NOTE       PIC X(20) VALUE "(from a copybook)".
+       PROCEDURE DIVISION.
+           COPY BANNER OF COPYBOOKS
+               REPLACING ==TITLE== BY =="CUSTOMERS"==.
+           MOVE 42 TO CUST-ID
+           MOVE "ADA" TO CUST-NAME
+           MOVE -12.5 TO CUST-BALANCE
+           MOVE CUST-RECORD TO PREV-RECORD
+           DISPLAY PREV-ID " " PREV-NAME " " PREV-BALANCE
+           COPY BANNER OF COPYBOOKS
+               REPLACING ==TITLE== BY =="END"==.
+           STOP RUN.

@@ -216,8 +216,9 @@
     (if (neg? i) (- (- i) 1) (inc i))))
 
 (defn build
-  "Transforms an instaparse tree into the jobol AST; statements carry :line."
-  [tree text]
+  "Transforms an instaparse tree into the jobol AST. Statements carry :line (in the main source, for
+  the class file's line table) and :origin {:file :line} (where the text really came from)."
+  [tree text origins]
   (let [starts (line-index text)]
     (letfn [(walk [node]
               (if (vector? node)
@@ -225,7 +226,8 @@
                       f (or (xf tag) (throw (ex-info (str "No AST transform for " tag) {:tag tag})))
                       v (apply f (map walk kids))]
                   (if (and (map? v) (:op v))
-                    (assoc v :line (line-of starts text (first (insta/span node))))
+                    (let [o (get origins (dec (line-of starts text (first (insta/span node)))))]
+                      (assoc v :line (:main-line o) :origin (select-keys o [:file :line])))
                     v))
                 node))]
       (walk tree))))

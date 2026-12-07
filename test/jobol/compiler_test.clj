@@ -117,7 +117,7 @@
   (let [e (try (c/compile-source (program ["01 X PIC 9."] "    MOVE 1 TO X" "    ADD 1 TO NOPE."))
                nil
                (catch clojure.lang.ExceptionInfo e e))]
-    (is (= 8 (:line (ex-data e))))
+    (is (= 8 (:line (:origin (ex-data e)))))
     (is (re-find #"Undefined data item NOPE" (ex-message e)))))
 
 (defn- file-program
@@ -167,3 +167,40 @@
         (is (thrown? java.lang.reflect.InvocationTargetException
                      (run-src (file-program empty-file "ORGANIZATION LINE SEQUENTIAL" []
                                             "    OPEN INPUT F READ F."))))))))
+
+(defn- copybook-dir
+  "Creates a temp directory holding the given {filename content} copybooks."
+  [books]
+  (let [dir (doto (java.io.File/createTempFile "jobol-copy" "") (.delete) (.mkdirs))]
+    (doseq [[n content] books] (spit (io/file dir n) content))
+    (str dir)))
+
+(defn- run-with-books [books & lines]
+  (let [dir (copybook-dir books)]
+    (run-capturing (c/compile-source (apply program lines) {:copy-paths [dir]}) "")))
+
+(deftest copy-books
+  (testing "data and procedure copybooks, with REPLACING"
+    (is (= "0007 SEVEN\n"
+           (run-with-books {"rec.cpy" "       01 :P:-REC.\n          05 :P:-N PIC 9(4).\n          05 :P:-S PIC X(5).\n"
+                            "show.cpy" "           DISPLAY WHAT \" \" ALSO.\n"}
+                           ["COPY REC REPLACING ==:P:== BY ==A==."]
+                           "    MOVE 7 TO A-N MOVE \"SEVEN\" TO A-S"
+                           "    COPY SHOW REPLACING ==WHAT== BY ==A-N== ==ALSO== BY ==A-S==."))))
+  (testing "REPLACING matches whole words only, LEADING/TRAILING match word parts"
+    (is (= "1|2|3\n"
+           (run-with-books {"vars.cpy" (str "       01 X PIC 9 VALUE 1.\n       01 X-OLD PIC 9 VALUE 2.\n"
+                                            "       01 Y-OLD PIC 9 VALUE 3.\n")}
+                           ["COPY VARS REPLACING ==X== BY ==A== LEADING ==Y== BY ==B==."]
+                           "    DISPLAY A \"|\" X-OLD \"|\" B-OLD."))))
+  (testing "COPY inside a literal is left alone"
+    (is (= "COPY X.\n" (run-with-books {} [] "    DISPLAY \"COPY X.\"."))))
+  (testing "errors inside a copybook point at the copybook"
+    (let [e (try (run-with-books {"bad.cpy" "           ADD 1 TO NOPE.\n"} [] "    COPY BAD.")
+                 nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (str/ends-with? (:file (:origin (ex-data e))) "bad.cpy"))
+      (is (= 1 (:line (:origin (ex-data e)))))))
+  (testing "recursive COPY is reported"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Recursive COPY"
+                          (run-with-books {"a.cpy" "           COPY B.\n" "b.cpy" "           COPY A.\n"} [] "    COPY A.")))))

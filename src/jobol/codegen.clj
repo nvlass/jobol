@@ -16,7 +16,7 @@
 (def ^:private first-free-local 2)
 
 (defn- fail [ctx msg]
-  (throw (ex-info msg {:type :semantic-error :line (:line ctx)})))
+  (throw (ex-info msg {:type :semantic-error :origin (:origin ctx)})))
 
 (defn- mv ^MethodVisitor [ctx] (:mv ctx))
 (defn- insn [ctx op] (.visitInsn (mv ctx) (int op)))
@@ -511,7 +511,7 @@
     :noop nil))
 
 (defn- gen-stmt [ctx s]
-  (let [ctx (assoc ctx :line (:line s))]
+  (let [ctx (assoc ctx :origin (:origin s))]
     (when-let [line (:line s)]
       (let [l (Label.)]
         (mark ctx l)
@@ -519,7 +519,7 @@
     (try
       (gen-stmt* ctx s)
       (catch clojure.lang.ExceptionInfo e
-        (throw (if (:line (ex-data e)) e (ex-info (ex-message e) (assoc (ex-data e) :line (:line s)) e)))))))
+        (throw (if (:origin (ex-data e)) e (ex-info (ex-message e) (assoc (ex-data e) :origin (:origin s)) e)))))))
 
 (defn- gen-stmts [ctx stmts]
   (doseq [s stmts] (gen-stmt ctx s)))

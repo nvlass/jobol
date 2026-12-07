@@ -17,6 +17,8 @@ clojure -M:jobol run examples/control.cbl          # compile in memory and run
 clojure -M:jobol compile examples/hello.cbl -d out # write out/HELLO.class
 java -cp target/classes:out HELLO                  # run on a plain JVM, no Clojure needed
 clojure -M:jobol ast examples/arith.cbl            # inspect the AST
+clojure -M:jobol expand examples/copybooks.cbl     # source after COPY expansion
+clojure -M:jobol run prog.cbl -I copylib           # extra copybook directories (COBCPY also works)
 clojure -M:test                                    # golden tests over examples/ + unit tests
 clojure -X:build build/uber                        # target/jobol.jar (compiler + runtime)
 ```
@@ -25,7 +27,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 
 | Piece | File | Notes |
 |---|---|---|
-| Preprocessor | `src/jobol/preprocess.clj` | Fixed format (cols 1–6 / 7 / 8–72), `*`/`/`/`D` lines, `-` continuation of literals, free format via `>>SOURCE FORMAT FREE` or auto-detect, `*>` comments. Uppercases outside literals. Line numbers are preserved. |
+| Preprocessor | `src/jobol/preprocess.clj` | Fixed format (cols 1–6 / 7 / 8–72), `*`/`/`/`D` lines, `-` continuation of literals, free format via `>>SOURCE FORMAT FREE` or auto-detect, `*>` comments. Uppercases outside literals. Expands `COPY` and produces a **source map**: each output line knows its file and line, and the line of the `COPY` in the main program. Errors report `copybook.cpy:LINE`; the class file's line table (one file only) points at the `COPY` line. |
 | Grammar | `resources/jobol/cobol.ebnf` | Plain EBNF. Every quoted keyword `'MOVE'` is rewritten into a word-boundary regex, and the set of all keywords becomes the reserved-word exclusion for `WORD`. This avoids a separate lexer, which is what makes instaparse usable for COBOL. |
 | AST | `src/jobol/ast.clj` | All arithmetic verbs (ADD/SUBTRACT/MULTIPLY/DIVIDE … GIVING … REMAINDER) are reduced to `:compute` assignments. Statements carry `:line`. |
 | Storage | `src/jobol/data.clj` | Working-storage is one `byte[]` per program. Numeric DISPLAY items are zoned decimal with ASCII overpunch sign, so group moves, REDEFINES and OCCURS behave the COBOL way. The initial image (with VALUEs) is computed at compile time *using the runtime itself* and embedded as a string constant. |
@@ -38,12 +40,13 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 - **Data:** levels 01–49, 77, 88 (multiple values, `THRU`), `PIC` X/A/9/S/V and numeric-edited, `VALUE`, `OCCURS` (nested), `REDEFINES`, `FILLER`, figurative constants. `USAGE` is parsed but every item is stored as DISPLAY.
 - **Verbs:** `DISPLAY [WITH NO ADVANCING]`, `ACCEPT`, `MOVE`, `INITIALIZE`, `SET … TO TRUE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` (all forms, `GIVING`, `REMAINDER`, `ROUNDED`), `COMPUTE` (with `**`), `IF/ELSE/END-IF` (or period-terminated), `EVALUATE` (subject or `TRUE`, `THRU`, stacked `WHEN`, `OTHER`), `PERFORM` (out-of-line / inline, `THRU`, `TIMES`, `UNTIL`, `VARYING`, `WITH TEST AFTER`), `GO TO`, `EXIT [PERFORM|PARAGRAPH|PROGRAM]`, `CONTINUE`, `STOP RUN`, `GOBACK`.
 - **Files:** `SELECT [OPTIONAL] … ASSIGN TO` literal / data-name / external name (`DD_name`, `dd_name` or `name` env var), `ORGANIZATION [LINE|RECORD] SEQUENTIAL`, `FILE STATUS`; `FD` with multiple records; `OPEN INPUT/OUTPUT/EXTEND`, `READ [INTO] [AT END] [NOT AT END]`, `WRITE [FROM] [BEFORE|AFTER ADVANCING n LINES|PAGE]`, `CLOSE`.
+- **COPY:** `COPY name|"file" [OF|IN library] [SUPPRESS] [REPLACING …]`, with `==pseudo text==`, words and literals, `LEADING`/`TRAILING`. Matches are whole words, except for operands such as `:TAG:` that start or end with a separator, which also match inside words (`:TAG:-NAME`). Nested COPY works and recursion is detected. Copybooks are searched in the including file's directory, then `-I` dirs, then `COBCPY`, with extensions none, `.cpy`, `.cbl`, `.cob` (either case). Each copybook's format is detected separately.
 - **References:** `A OF B` qualification, subscripts with expressions, reference modification `X(start:len)`.
 
 ## Next steps (roughly by value)
 
 1. **More files:** `OPEN I-O` + `REWRITE`, `RELATIVE` and `INDEXED` organisation (`START`, `READ KEY`, `INVALID KEY`), `SORT`/`MERGE`, `DECLARATIVES`.
-2. **COPY books** in the preprocessor (with `REPLACING`).
+2. **`REPLACE` statement**, and a warning when fixed-format code runs past column 72 (it is silently cut today).
 3. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
 4. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
 5. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.

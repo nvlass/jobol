@@ -2,7 +2,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [instaparse.core :as insta]
-            [jobol.preprocess :refer [preprocess]]))
+            [jobol.preprocess :refer [preprocess-source]]))
 
 (def ^:private keyword-literal #"(?<!#)'([A-Z][A-Z0-9-]*)'")
 
@@ -31,10 +31,13 @@
       (str/replace "(?![A-Z0-9-])" "")))
 
 (defn parse
-  "Parses COBOL source text into an instaparse tree. Returns [tree preprocessed-text]."
-  [src]
-  (let [text (preprocess src)
-        tree (insta/parse @parser text)]
-    (when (insta/failure? tree)
-      (throw (ex-info (str "Parse error\n" (failure-message tree)) {:type :parse-error})))
-    [tree text]))
+  "Parses COBOL source into {:tree .. :text preprocessed-text :origins source-map}. opts as for preprocess-source."
+  ([src] (parse src {}))
+  ([src opts]
+   (let [{:keys [text origins]} (preprocess-source src opts)
+         tree (insta/parse @parser text)]
+     (when (insta/failure? tree)
+       (let [origin (get origins (dec (:line tree)))]
+         (throw (ex-info (str/replace (failure-message tree) #"^Parse error at line \d+" "Parse error")
+                         {:type :parse-error :origin origin}))))
+     {:tree tree :text text :origins origins})))
