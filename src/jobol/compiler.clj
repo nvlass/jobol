@@ -4,18 +4,30 @@
             [jobol.codegen :as codegen]
             [jobol.parser :as parser]))
 
+(defn- with-warnings
+  "Runs f; if it throws ExceptionInfo, the preprocessor warnings travel along in its ex-data."
+  [warnings f]
+  (try (f)
+       (catch clojure.lang.ExceptionInfo e
+         (throw (if (or (empty? warnings) (:warnings (ex-data e)))
+                  e
+                  (ex-info (ex-message e) (assoc (ex-data e) :warnings warnings) e))))))
+
 (defn source->ast
+  "The jobol AST, with the preprocessor's :warnings attached."
   ([src] (source->ast src {}))
   ([src opts]
-   (let [{:keys [tree text origins]} (parser/parse src opts)]
-     (ast/build tree text origins))))
+   (let [{:keys [tree text origins warnings]} (parser/parse src opts)]
+     (assoc (with-warnings warnings #(ast/build tree text origins)) :warnings warnings))))
 
 (defn compile-source
-  "COBOL source text -> {:class-name .. :bytes ..}. opts: :file (source path), :copy-paths."
+  "COBOL source text -> {:class-name .. :bytes .. :warnings ..}. opts: :file (source path), :copy-paths."
   ([src] (compile-source src {}))
   ([src opts]
-   (codegen/generate (source->ast src opts)
-                     {:source-file (some-> (:file opts) io/file .getName)})))
+   (let [ast (source->ast src opts)]
+     (with-warnings (:warnings ast)
+       #(assoc (codegen/generate ast {:source-file (some-> (:file opts) io/file .getName)})
+               :warnings (:warnings ast))))))
 
 (defn compile-file
   ([path] (compile-file path {}))

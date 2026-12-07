@@ -18,10 +18,16 @@ Commands:
 Options:
   -I dir                    copybook directory (repeatable; COBCPY is also searched)")
 
+(defn- print-warnings [warnings]
+  (binding [*out* *err*]
+    (doseq [{:keys [file line message]} warnings]
+      (println (str (or file "<source>") ":" line ": warning: " message)))))
+
 (defn- report-error [^Throwable e]
-  (let [{:keys [origin type]} (ex-data e)]
+  (let [{:keys [origin type warnings]} (ex-data e)]
+    (print-warnings warnings)
     (binding [*out* *err*]
-      (println (str (when origin (str (:file origin) ":" (:line origin) ": ")) (ex-message e)))
+      (println (str (when origin (str (or (:file origin) "<source>") ":" (:line origin) ": ")) (ex-message e)))
       (when-not type (.printStackTrace e)))))
 
 (defn- parse-opts [args]
@@ -35,9 +41,11 @@ Options:
 (defn- run-command [cmd file opts]
   (case cmd
     "compile" (let [compiled (c/compile-file file opts)
+                    _ (print-warnings (:warnings compiled))
                     f (c/write-class! compiled (:out-dir opts "."))]
                 (println "wrote" (str f)))
     "run" (let [compiled (c/compile-file file opts)]
+            (print-warnings (:warnings compiled))
             (try
               (c/run-compiled compiled)
               (catch java.lang.reflect.InvocationTargetException e
@@ -50,7 +58,9 @@ Options:
                   (System/exit 1)))))
     "parse" (pprint (:tree (parser/parse (slurp file) (assoc opts :file file))))
     "ast" (pprint (c/source->ast (slurp file) (assoc opts :file file)))
-    "expand" (println (:text (preprocess-source (slurp file) (assoc opts :file file))))
+    "expand" (let [{:keys [text warnings]} (preprocess-source (slurp file) (assoc opts :file file))]
+               (print-warnings warnings)
+               (println text))
     (do (println usage) (System/exit 2))))
 
 (defn -main [& args]

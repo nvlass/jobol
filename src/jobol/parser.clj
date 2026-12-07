@@ -31,13 +31,13 @@
       (str/replace "(?![A-Z0-9-])" "")))
 
 (defn parse
-  "Parses COBOL source into {:tree .. :text preprocessed-text :origins source-map}. opts as for preprocess-source."
+  "Parses COBOL source into {:tree .. :text .. :origins .. :warnings ..}. opts as for preprocess-source."
   ([src] (parse src {}))
   ([src opts]
-   (let [{:keys [text origins]} (preprocess-source src opts)
+   (let [{:keys [text origins warnings]} (preprocess-source src opts)
          tree (insta/parse @parser text)]
      (when (insta/failure? tree)
        (let [origin (get origins (dec (:line tree)))]
          (throw (ex-info (str/replace (failure-message tree) #"^Parse error at line \d+" "Parse error")
-                         {:type :parse-error :origin origin}))))
-     {:tree tree :text text :origins origins})))
+                         {:type :parse-error :origin origin :warnings warnings}))))
+     {:tree tree :text text :origins origins :warnings warnings})))

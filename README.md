@@ -27,7 +27,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 
 | Piece | File | Notes |
 |---|---|---|
-| Preprocessor | `src/jobol/preprocess.clj` | Fixed format (cols 1–6 / 7 / 8–72), `*`/`/`/`D` lines, `-` continuation of literals, free format via `>>SOURCE FORMAT FREE` or auto-detect, `*>` comments. Uppercases outside literals. Expands `COPY` and produces a **source map**: each output line knows its file and line, and the line of the `COPY` in the main program. Errors report `copybook.cpy:LINE`; the class file's line table (one file only) points at the `COPY` line. |
+| Preprocessor | `src/jobol/preprocess.clj` | Fixed format (cols 1–6 / 7 / 8–72), `*`/`/`/`D` lines, `-` continuation of literals, free format via `>>SOURCE FORMAT FREE` or auto-detect, `*>` comments. Uppercases outside literals. Expands `COPY` and produces a **source map**: each output line knows its file and line, and the line of the `COPY` in the main program. Errors report `copybook.cpy:LINE`; the class file's line table (one file only) points at the `COPY` line. Warns about code past column 72 (unless the file is card-style, with sequence numbers, where 73–80 is the identification area), anything past column 80, and literals left open at column 72 without a continuation line. Warnings are printed even when compilation then fails. |
 | Grammar | `resources/jobol/cobol.ebnf` | Plain EBNF. Every quoted keyword `'MOVE'` is rewritten into a word-boundary regex, and the set of all keywords becomes the reserved-word exclusion for `WORD`. This avoids a separate lexer, which is what makes instaparse usable for COBOL. |
 | AST | `src/jobol/ast.clj` | All arithmetic verbs (ADD/SUBTRACT/MULTIPLY/DIVIDE … GIVING … REMAINDER) are reduced to `:compute` assignments. Statements carry `:line`. |
 | Storage | `src/jobol/data.clj` | Working-storage is one `byte[]` per program. Numeric DISPLAY items are zoned decimal with ASCII overpunch sign, so group moves, REDEFINES and OCCURS behave the COBOL way. The initial image (with VALUEs) is computed at compile time *using the runtime itself* and embedded as a string constant. |
@@ -46,7 +46,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 ## Next steps (roughly by value)
 
 1. **More files:** `OPEN I-O` + `REWRITE`, `RELATIVE` and `INDEXED` organisation (`START`, `READ KEY`, `INVALID KEY`), `SORT`/`MERGE`, `DECLARATIVES`.
-2. **`REPLACE` statement**, and a warning when fixed-format code runs past column 72 (it is silently cut today).
+2. **`REPLACE` statement.**
 3. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
 4. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
 5. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.

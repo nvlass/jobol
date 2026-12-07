@@ -3,7 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [jobol.compiler :as c]
-            [jobol.preprocess :refer [preprocess]])
+            [jobol.preprocess :refer [preprocess preprocess-source]])
   (:import [java.io ByteArrayInputStream ByteArrayOutputStream PrintStream]
            [jobol.rt Rt]))
 
@@ -204,3 +204,38 @@
   (testing "recursive COPY is reported"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Recursive COPY"
                           (run-with-books {"a.cpy" "           COPY B.\n" "b.cpy" "           COPY A.\n"} [] "    COPY A.")))))
+
+(defn- warnings-of [src]
+  (map (juxt :line :message) (:warnings (preprocess-source src))))
+
+(deftest column-72-warnings
+  (testing "code past column 72 in a modern (no sequence numbers) file"
+    (is (= [[2 "text after column 72 is ignored: \"+ 2\""]]
+           (warnings-of (str "       IDENTIFICATION DIVISION.\n"
+                             "           COMPUTE X = X + 1" (apply str (repeat 44 " ")) "+ 2\n")))))
+  (testing "card-style files may use the identification area, columns 73-80"
+    (is (empty? (warnings-of (str "000100 IDENTIFICATION DIVISION." (apply str (repeat 41 " ")) "CARD0001\n")))))
+  (testing "anything past column 80 is always reported"
+    (is (= [1] (map first (warnings-of (str "000100 PROGRAM-ID. X." (apply str (repeat 51 " ")) "CARD0001 extra\n"))))))
+  (testing "comment lines may be as long as they like"
+    (is (empty? (warnings-of (str "      * " (apply str (repeat 100 "x")) "\n")))))
+  (testing "a literal cut at column 72 without a continuation line"
+    (is (= [2] (map first (filter #(str/starts-with? (second %) "literal is not closed")
+                                  (warnings-of (str "       PROCEDURE DIVISION.\n"
+                                                    "           DISPLAY \"" (apply str (repeat 70 "a")) "\"\n"
+                                                    "           STOP RUN.\n")))))))
+  (testing "a properly continued literal is fine"
+    (is (empty? (warnings-of (slurp "examples/greet.cbl")))))
+  (testing "warnings travel with compile errors"
+    (let [e (try (c/compile-source (str "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. W.\n"
+                                        "       PROCEDURE DIVISION.\n"
+                                        "           DISPLAY \"" (apply str (repeat 70 "a")) "\".\n"))
+                 nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (= [4 4] (map :line (:warnings (ex-data e))))))))
+
+(deftest examples-compile-without-warnings
+  (doseq [f (.listFiles (io/file "examples"))
+          :let [path (str f)]
+          :when (str/ends-with? path ".cbl")]
+    (is (empty? (:warnings (c/compile-file path))) path)))

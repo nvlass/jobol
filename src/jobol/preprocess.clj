@@ -32,23 +32,50 @@
         \- [:cont (str/triml (subs l 7))]
         [:code (subs l 7)]))))
 
-(defn- process-fixed [lines]
-  (loop [[l & more] lines, out [], open-quote nil]
-    (if (nil? l)
-      out
-      (let [[kind text] (fixed-line l)]
-        (case kind
-          :comment (recur more (conj out "") open-quote)
-          :code (let [[t q] (normalize-line text)]
-                  (recur more (conj out t) q))
-          :cont (let [prev-idx (dec (count out))
-                      prev (get out prev-idx "")
-                      ;; a continued literal runs to column 72; the continuation resumes after its quote
-                      joined (if (and open-quote (seq text) (= (first text) open-quote))
-                               (str (format "%-65s" prev) (subs text 1))
-                               (str (str/trimr prev) text))
-                      [t q] (normalize-line joined)]
-                  (recur more (conj (assoc out prev-idx t) "") q)))))))
+(defn- unclosed-literal-warning [lines idx]
+  (let [n (count (nth lines idx))]
+    {:line (inc idx)
+     :message (str "literal is not closed by column 72"
+                   (when (> n 72) (str " (the line is " n " columns long)"))
+                   "; split it with a '-' continuation line")}))
+
+(defn- process-fixed
+  "Returns [lines warnings]; warns about literals left open at column 72 with no continuation."
+  [lines]
+  (let [lines (vec lines)]
+    (loop [i 0, out [], open-quote nil, open-at nil, warnings []]
+      (if (= i (count lines))
+        [out (cond-> warnings open-quote (conj (unclosed-literal-warning lines open-at)))]
+        (let [[kind text] (fixed-line (nth lines i))
+              dangling (and open-quote (= kind :code))
+              warnings (cond-> warnings dangling (conj (unclosed-literal-warning lines open-at)))]
+          (case kind
+            :comment (recur (inc i) (conj out "") open-quote open-at warnings)
+            :code (let [[t q] (normalize-line text)]
+                    (recur (inc i) (conj out t) q (when q i) warnings))
+            :cont (let [prev-idx (dec (count out))
+                        prev (get out prev-idx "")
+                        ;; a continued literal runs to column 72; the continuation resumes after its quote
+                        joined (if (and open-quote (seq text) (= (first text) open-quote))
+                                 (str (format "%-65s" prev) (subs text 1))
+                                 (str (str/trimr prev) text))
+                        [t q] (normalize-line joined)]
+                    (recur (inc i) (conj (assoc out prev-idx t) "") q (when q i) warnings))))))))
+
+(defn- column-warnings
+  "Text past column 72 is ignored in fixed format. Columns 73-80 are the identification area, so text
+  there is only flagged when the file does not use card-style sequence numbers in columns 1-6."
+  [lines]
+  (let [card-style (some #(re-matches #"[0-9]{6}.*" %) lines)]
+    (keep-indexed
+     (fn [i ^String l]
+       (when (and (> (count l) 72) (not (#{\* \/} (.charAt l 6))))
+         (let [area (str/trim (subs l 72 (min 80 (count l))))
+               beyond (if (> (count l) 80) (str/trim (subs l 80)) "")]
+           (cond
+             (seq beyond) {:line (inc i) :message (str "text after column 80 is ignored: \"" (str/trim (subs l 72)) "\"")}
+             (and (seq area) (not card-style)) {:line (inc i) :message (str "text after column 72 is ignored: \"" area "\"")}))))
+     lines)))
 
 (defn- process-free [lines]
   (mapv (fn [l]
@@ -56,10 +83,14 @@
         lines))
 
 (defn- normalize-source
-  "One output line per source line: comments removed, keywords uppercased."
+  "Returns {:lines [...] :warnings [{:line :message}]}, one output line per source line: comments
+  removed, keywords uppercased."
   [src]
   (let [lines (str/split-lines src)]
-    (if (fixed-format? lines) (process-fixed lines) (process-free lines))))
+    (if (fixed-format? lines)
+      (let [[out literal-warnings] (process-fixed lines)]
+        {:lines out :warnings (sort-by :line (concat (column-warnings lines) literal-warnings))})
+      {:lines (process-free lines) :warnings []})))
 
 ;; ---------------------------------------------------------------- COPY
 
@@ -179,9 +210,11 @@
                 f (find-copybook stmt (cons (:dir origin) dirs) origin)
                 path (.getCanonicalPath ^java.io.File f)
                 _ (when (some #{path} stack) (fail origin (str "Recursive COPY of " (.getName ^java.io.File f))))
+                book (normalize-source (slurp f))
+                _ (swap! (:warnings opts) into (map #(assoc % :file (str f)) (:warnings book)))
                 book-lines (map-indexed (fn [i t] [t {:file (str f) :dir (.getParent f) :line (inc i)
                                                       :main-line (:main-line origin)}])
-                                        (normalize-source (slurp f)))
+                                        (:lines book))
                 expanded (expand (vec book-lines) opts (conj stack path))
                 replaced (str/split (apply-replacing (str/join "\n" (map first expanded)) (:replacing stmt)) #"\n" -1)]
             (emit-segment cursor (.start m))
@@ -190,17 +223,26 @@
     (persistent! out)))
 
 (defn preprocess-source
-  "Normalizes source and expands COPY. Returns {:text .. :origins [{:file :line :main-line} ...]}, one
-  origin per line of :text. opts: :file (path of the source, for COPY lookup), :copy-paths."
+  "Normalizes source and expands COPY. Returns {:text .. :origins [{:file :line :main-line} ...]
+  :warnings [{:file :line :message} ...]}, one origin per line of :text.
+  opts: :file (path of the source, for COPY lookup), :copy-paths."
   ([src] (preprocess-source src {}))
   ([src {:keys [file copy-paths]}]
    (let [dir (if file (or (.getParent (io/file file)) ".") ".")
          env-dirs (some-> (System/getenv "COBCPY") (str/split (re-pattern java.io.File/pathSeparator)))
+         main (normalize-source src)
+         warnings (atom (mapv #(assoc % :file file) (:warnings main)))
          lines (map-indexed (fn [i t] [t {:file file :dir dir :line (inc i) :main-line (inc i)}])
-                            (normalize-source src))
-         out (expand (vec lines) {:dirs (concat copy-paths env-dirs)} (if file [(.getCanonicalPath (io/file file))] []))]
+                            (:lines main))
+         out (try
+               (expand (vec lines)
+                       {:dirs (concat copy-paths env-dirs) :warnings warnings}
+                       (if file [(.getCanonicalPath (io/file file))] []))
+               (catch clojure.lang.ExceptionInfo e
+                 (throw (ex-info (ex-message e) (assoc (ex-data e) :warnings @warnings) e))))]
      {:text (str/join "\n" (map first out))
-      :origins (mapv (comp #(dissoc % :dir) second) out)})))
+      :origins (mapv (comp #(dissoc % :dir) second) out)
+      :warnings @warnings})))
 
 (defn preprocess
   "Returns the normalized, COPY-expanded source text."
