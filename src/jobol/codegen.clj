@@ -11,6 +11,7 @@
 (def ^:private STR "Ljava/lang/String;")
 (def ^:private SB "java/lang/StringBuilder")
 (def ^:private FILE "jobol/rt/CobFile")
+(def ^:private SORT "jobol/rt/CobSort")
 
 ;; Locals in run(): 0 = int[] perform stack of (end-proc-id, return-id) pairs, 1 = its pointer.
 (def ^:private first-free-local 2)
@@ -39,6 +40,15 @@
           :else (ldc ctx (Integer/valueOf n)))))
 
 (defn- push-bool [ctx b] (push-int ctx (if b 1 0)))
+
+(defn- push-int-array [ctx xs]
+  (push-int ctx (count xs))
+  (.visitIntInsn (mv ctx) Opcodes/NEWARRAY Opcodes/T_INT)
+  (doseq [[i v] (map-indexed vector xs)]
+    (insn ctx Opcodes/DUP)
+    (push-int ctx i)
+    (push-int ctx v)
+    (insn ctx Opcodes/IASTORE)))
 
 (defn- push-zero [ctx]
   (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC "java/math/BigDecimal" "ZERO" BD))
@@ -306,22 +316,51 @@
 (defn- push-file [ctx file]
   (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC (:cls ctx) (:field file) (str "L" FILE ";")))
 
+
+(defn- gen-check [ctx file st threshold op]
+  (var-insn ctx Opcodes/ILOAD st)
+  (push-int ctx threshold)
+  (ldc ctx (:name file))
+  (ldc ctx op)
+  (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "check" (str "(II" STR STR ")V") false))
+
 (defn- gen-status
-  "Stack: int status. Stores it into the FILE STATUS item, or aborts on statuses >= threshold when
-  the program declared no FILE STATUS. Returns the local holding the status."
+  "Stack: int status. Stores it into the FILE STATUS item. A status >= threshold then performs the
+  applicable USE declarative (one naming the file wins over one for the open mode); with none, the
+  run aborts unless the program declared a FILE STATUS. Returns the local holding the status."
   [ctx file threshold op]
-  (let [st (new-local ctx :int)]
+  (let [st (new-local ctx :int)
+        {:keys [by-file by-mode]} (:declaratives ctx)
+        own (by-file (:name file))
+        fallback #(when-not (:status file) (gen-check ctx file st threshold op))]
     (var-insn ctx Opcodes/ISTORE st)
-    (if-let [sref (:status file)]
+    (when-let [sref (:status file)]
       (let [n (emit-loc ctx sref)]
         (var-insn ctx Opcodes/ILOAD st)
         (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "statusStr" (str "(I)" STR) false)
-        (store-str ctx n (field-kind n sref)))
-      (do (var-insn ctx Opcodes/ILOAD st)
-          (push-int ctx threshold)
-          (ldc ctx (:name file))
-          (ldc ctx op)
-          (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "check" (str "(II" STR STR ")V") false)))
+        (store-str ctx n (field-kind n sref))))
+    (if (or own (seq by-mode))
+      (let [done (Label.)]
+        (var-insn ctx Opcodes/ILOAD st)
+        (push-int ctx threshold)
+        (jump ctx Opcodes/IF_ICMPLT done)
+        (if own
+          (gen-call ctx own nil)
+          (let [mode (new-local ctx :int)]
+            (push-file ctx file)
+            (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "lastOpenMode" "()I" false)
+            (var-insn ctx Opcodes/ISTORE mode)
+            (doseq [[m section] by-mode]
+              (let [next-mode (Label.)]
+                (var-insn ctx Opcodes/ILOAD mode)
+                (push-int ctx ({:input 1 :output 2 :extend 3 :i-o 4} m))
+                (jump ctx Opcodes/IF_ICMPNE next-mode)
+                (gen-call ctx section nil)
+                (jump ctx Opcodes/GOTO done)
+                (mark ctx next-mode)))
+            (fallback)))
+        (mark ctx done))
+      (fallback))
     st))
 
 (defn- emit-path [ctx file]
@@ -335,45 +374,100 @@
 
 (declare gen-stmts)
 
+(defn- invoke-file [ctx method desc]
+  (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE method desc false))
+
+(defn- push-relative-key [ctx file]
+  (if-let [rk (:relative-key (:sel file))]
+    (do (emit-num ctx rk) (rt ctx "toInt" (str "(" BD ")I")))
+    (push-int ctx 0)))
+
+(defn- store-relative-key
+  "After a sequential READ/WRITE of a RELATIVE file, the RELATIVE KEY receives the record number."
+  [ctx file]
+  (when-let [rk (and (= :relative (:org (:sel file))) (:relative-key (:sel file)))]
+    (let [n (emit-loc ctx rk)]
+      (push-file ctx file)
+      (invoke-file ctx "lastRecordNumber" "()I")
+      (insn ctx Opcodes/I2L)
+      (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC "java/math/BigDecimal" "valueOf" (str "(J)" BD) false)
+      (store-num ctx n (field-kind n rk) false))))
+
+(defn- gen-io-result
+  "Stack: int status. Dispatches on it: the exception phrase (AT END = class 1x, INVALID KEY = class 2x)
+  runs on a matching status; on success (< 10) on-success runs, then the NOT phrase."
+  [ctx file op {:keys [class handler not-handler on-success]}]
+  (let [st (gen-status ctx file (if handler 30 10) op)
+        end (Label.)]
+    (when handler
+      (let [skip (Label.)]
+        (var-insn ctx Opcodes/ILOAD st)
+        (push-int ctx 10)
+        (insn ctx Opcodes/IDIV)
+        (push-int ctx class)
+        (jump ctx Opcodes/IF_ICMPNE skip)
+        (gen-stmts ctx handler)
+        (jump ctx Opcodes/GOTO end)
+        (mark ctx skip)))
+    (var-insn ctx Opcodes/ILOAD st)
+    (push-int ctx 10)
+    (jump ctx Opcodes/IF_ICMPGE end)
+    (when on-success (on-success))
+    (gen-stmts ctx not-handler)
+    (mark ctx end)))
+
+(defn- key-phrases [s]
+  {:class 2 :handler (:invalid-key s) :not-handler (:not-invalid-key s)})
+
+(defn- key-index
+  "Position of a RECORD KEY / ALTERNATE RECORD KEY item in the file's key list."
+  [ctx file ref]
+  (let [id (:id (data/resolve-data (:data ctx) ref))]
+    (or (first (keep-indexed #(when (= id %2) %1) (:key-ids file)))
+        (fail ctx (str (:name ref) " is not a key of " (:name file))))))
+
+(defn- record-file
+  "The file whose FD declares this record."
+  [ctx record verb]
+  (let [n (data/resolve-data (:data ctx) record)]
+    (or (some->> (:fd n) (find-file ctx))
+        (fail ctx (str verb " needs a record name of an FD, got " (:name record))))))
+
 (defn- gen-open [ctx {:keys [groups]}]
   (doseq [{:keys [mode files]} groups, f files]
-    (when (= mode :i-o) (fail ctx "OPEN I-O is not supported yet"))
     (let [file (find-file ctx f)]
+      (when (and (= mode :i-o) (= :line (:org (:sel file))))
+        (fail ctx (str "OPEN I-O of LINE SEQUENTIAL file " f " is not supported")))
       (push-file ctx file)
       (emit-path ctx file)
-      (push-int ctx ({:input 1 :output 2 :extend 3} mode))
-      (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "open" (str "(" STR "I)I") false)
+      (push-int ctx ({:input 1 :output 2 :extend 3 :i-o 4} mode))
+      (invoke-file ctx "open" (str "(" STR "I)I"))
       (gen-status ctx file 30 "OPEN"))))
 
-(defn- gen-read [ctx {:keys [file into at-end not-at-end]}]
+(defn- gen-read [ctx {:keys [file into next key at-end not-at-end] :as s}]
   (let [file (find-file ctx file)
+        {:keys [org access]} (:sel file)
         area (:area file)
-        end (Label.)]
+        by-key (and (#{:relative :indexed} org)
+                    (or (= access :random) (and (= access :dynamic) (not next))))]
     (push-file ctx file)
     (push-mem ctx)
     (push-int ctx (:offset area))
-    (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "read" "([BI)I" false)
-    (let [st (gen-status ctx file (if at-end 30 10) "READ")]
-      (when at-end
-        (let [not-end (Label.)]
-          (var-insn ctx Opcodes/ILOAD st)
-          (push-int ctx 10)
-          (jump ctx Opcodes/IF_ICMPNE not-end)
-          (gen-stmts ctx at-end)
-          (jump ctx Opcodes/GOTO end)
-          (mark ctx not-end)))
-      (var-insn ctx Opcodes/ILOAD st)
-      (push-int ctx 10)
-      (jump ctx Opcodes/IF_ICMPGE end)
-      (when into
-        (gen-move ctx {:t :ref :node (:first-record area) :name (:name file) :quals []} into))
-      (gen-stmts ctx not-at-end)
-      (mark ctx end))))
+    (push-int ctx (if by-key 1 0))
+    (push-int ctx (if key (key-index ctx file key) 0))
+    (push-relative-key ctx file)
+    (invoke-file ctx "read" "([BIIII)I")
+    (gen-io-result ctx file "READ"
+                   (merge (if (or at-end not-at-end)
+                            {:class 1 :handler at-end :not-handler not-at-end}
+                            (key-phrases s))
+                          {:on-success #(do (when-not by-key (store-relative-key ctx file))
+                                            (when into
+                                              (gen-move ctx {:t :ref :node (:first-record area) :name (:name file) :quals []}
+                                                        into)))}))))
 
-(defn- gen-write [ctx {:keys [record from advancing lines]}]
-  (let [n (data/resolve-data (:data ctx) record)
-        file (or (some-> (:fd n) (#(find-file ctx %)))
-                 (fail ctx (str "WRITE needs a record name of an FD, got " (:name record))))]
+(defn- gen-write [ctx {:keys [record from advancing lines] :as s}]
+  (let [file (record-file ctx record "WRITE")]
     (when from (gen-move ctx from record))
     (push-file ctx file)
     (emit-loc ctx record)
@@ -381,14 +475,132 @@
     (cond (nil? advancing) (push-int ctx 0)
           (= :page lines) (push-int ctx -1)
           :else (do (emit-num ctx lines) (rt ctx "toInt" (str "(" BD ")I"))))
-    (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "write" "([BIIII)I" false)
-    (gen-status ctx file 30 "WRITE")))
+    (push-relative-key ctx file)
+    (invoke-file ctx "write" "([BIIIII)I")
+    (gen-io-result ctx file "WRITE"
+                   (assoc (key-phrases s)
+                          :on-success #(when (= :sequential (:access (:sel file)))
+                                         (store-relative-key ctx file))))))
+
+(defn- gen-rewrite [ctx {:keys [record from] :as s}]
+  (let [file (record-file ctx record "REWRITE")]
+    (when (= :line (:org (:sel file)))
+      (fail ctx (str "REWRITE of LINE SEQUENTIAL file " (:name file) " is not supported")))
+    (when from (gen-move ctx from record))
+    (push-file ctx file)
+    (push-mem ctx)
+    (push-int ctx (:offset (:area file)))
+    (push-relative-key ctx file)
+    (invoke-file ctx "rewrite" "([BII)I")
+    (gen-io-result ctx file "REWRITE" (key-phrases s))))
+
+(defn- gen-delete [ctx s]
+  (let [file (find-file ctx (:file s))]
+    (when-not (#{:relative :indexed} (:org (:sel file)))
+      (fail ctx (str "DELETE needs a RELATIVE or INDEXED file, " (:name file) " is sequential")))
+    (push-file ctx file)
+    (push-mem ctx)
+    (push-int ctx (:offset (:area file)))
+    (push-relative-key ctx file)
+    (invoke-file ctx "delete" "([BII)I")
+    (gen-io-result ctx file "DELETE" (key-phrases s))))
+
+(defn- gen-start [ctx {:keys [key key-op] :as s}]
+  (let [file (find-file ctx (:file s))
+        org (:org (:sel file))
+        op ({nil 0 :eq 0 :gt 1 :ge 2} key-op)]
+    (when-not (#{:relative :indexed} org)
+      (fail ctx (str "START needs a RELATIVE or INDEXED file, " (:name file) " is sequential")))
+    (when-not op (fail ctx "START supports KEY =, >, >= (NOT <)"))
+    (push-file ctx file)
+    (push-mem ctx)
+    (push-int ctx (:offset (:area file)))
+    (push-int ctx op)
+    (push-int ctx (if (and key (= org :indexed)) (key-index ctx file key) 0))
+    (push-relative-key ctx file)
+    (invoke-file ctx "start" "([BIIII)I")
+    (gen-io-result ctx file "START" (key-phrases s))))
+
+;; ---------------------------------------------------------------- SORT / MERGE
+
+(defn- find-sort [ctx name]
+  (or (get-in ctx [:sorts name]) (fail ctx (str name " is not an SD sort file"))))
+
+(defn- push-sort [ctx sort-file]
+  (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC (:cls ctx) (:field sort-file) (str "L" SORT ";")))
+
+(defn- invoke-sort [ctx method desc]
+  (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL SORT method desc false))
+
+(defn- gen-sort-files [ctx sort-file files method]
+  (doseq [f files]
+    (let [file (find-file ctx f)]
+      (push-sort ctx sort-file)
+      (push-file ctx file)
+      (emit-path ctx file)
+      (invoke-sort ctx method (str "(L" FILE ";" STR ")V")))))
+
+(defn- sort-key-spec
+  "[offset length descending numeric scale signed] per key, offsets relative to the SD record."
+  [ctx sort-file keys]
+  (vec (mapcat (fn [{:keys [descending ref]}]
+                 (let [n (data/resolve-data (:data ctx) ref)
+                       rel (- (:offset n) (:offset (:area sort-file)))]
+                   (when (or (neg? rel) (> (+ rel (:size n)) (:size (:area sort-file))))
+                     (fail ctx (str "Sort key " (:name ref) " is not part of " (:name sort-file))))
+                   [rel (:size n) (if descending 1 0)
+                    (if (= :numeric (:kind n)) 1 0) (or (:scale n) 0) (if (:signed n) 1 0)]))
+               keys)))
+
+(defn- gen-sort [ctx {:keys [file keys using giving input-procedure output-procedure]}]
+  (let [sort-file (find-sort ctx file)]
+    (push-sort ctx sort-file)
+    (invoke-sort ctx "begin" "()V")
+    (if using
+      (gen-sort-files ctx sort-file using "addFile")
+      (gen-call ctx (first input-procedure) (second input-procedure)))
+    (push-sort ctx sort-file)
+    (push-int-array ctx (sort-key-spec ctx sort-file keys))
+    (invoke-sort ctx "sort" "([I)V")
+    (if giving
+      (gen-sort-files ctx sort-file giving "writeFile")
+      (gen-call ctx (first output-procedure) (second output-procedure)))))
+
+(defn- gen-release [ctx {:keys [record from]}]
+  (let [n (data/resolve-data (:data ctx) record)
+        sort-file (or (some->> (:fd n) (get (:sorts ctx)))
+                      (fail ctx (str "RELEASE needs a record of an SD, got " (:name record))))]
+    (when from (gen-move ctx from record))
+    (push-sort ctx sort-file)
+    (push-mem ctx)
+    (push-int ctx (:offset (:area sort-file)))
+    (invoke-sort ctx "release" "([BI)V")))
+
+(defn- gen-return-record [ctx {:keys [file into at-end not-at-end]}]
+  (let [sort-file (find-sort ctx file)
+        st (new-local ctx :int)
+        not-end (Label.)
+        end (Label.)]
+    (push-sort ctx sort-file)
+    (push-mem ctx)
+    (push-int ctx (:offset (:area sort-file)))
+    (invoke-sort ctx "returnRecord" "([BI)I")
+    (var-insn ctx Opcodes/ISTORE st)
+    (var-insn ctx Opcodes/ILOAD st)
+    (jump ctx Opcodes/IFEQ not-end)
+    (gen-stmts ctx at-end)
+    (jump ctx Opcodes/GOTO end)
+    (mark ctx not-end)
+    (when into
+      (gen-move ctx {:t :ref :node (:first-record (:area sort-file)) :name file :quals []} into))
+    (gen-stmts ctx not-at-end)
+    (mark ctx end)))
 
 (defn- gen-close [ctx {:keys [files]}]
   (doseq [f files]
     (let [file (find-file ctx f)]
       (push-file ctx file)
-      (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "close" "()I" false)
+      (invoke-file ctx "close" "()I")
       (gen-status ctx file 30 "CLOSE"))))
 
 (defn- gen-return
@@ -506,6 +718,12 @@
     :read (gen-read ctx s)
     :write (gen-write ctx s)
     :close (gen-close ctx s)
+    :rewrite (gen-rewrite ctx s)
+    :delete (gen-delete ctx s)
+    :start (gen-start ctx s)
+    (:sort :merge) (gen-sort ctx s)
+    :release (gen-release ctx s)
+    :return (gen-return-record ctx s)
     :exit-perform (jump ctx Opcodes/GOTO (or (:loop-end ctx) (fail ctx "EXIT PERFORM outside an inline PERFORM")))
     :exit-paragraph (jump ctx Opcodes/GOTO (:para-end ctx))
     :noop nil))
@@ -526,15 +744,18 @@
 
 ;; ---------------------------------------------------------------- class
 
+(defn- section-procs [declarative s]
+  (cons {:section (:section s) :stmts (:leading s) :declarative declarative}
+        (for [p (:paras s)] {:name (:para p) :section (:section s) :stmts (:stmts p) :declarative declarative})))
+
 (defn- flatten-procs
-  "Paragraphs in source order; a section's leading sentences become an unnamed paragraph at its start."
-  [{:keys [leading paras sections]}]
+  "Paragraphs in source order; a section's leading sentences become an unnamed paragraph at its start.
+  Declarative sections come last, so execution never falls into them."
+  [{:keys [declaratives leading paras sections]}]
   (let [ps (concat (when (seq leading) [{:stmts leading}])
                    (for [p paras] {:name (:para p) :stmts (:stmts p)})
-                   (mapcat (fn [s]
-                             (cons {:section (:section s) :stmts (:leading s) :section-head true}
-                                   (for [p (:paras s)] {:name (:para p) :section (:section s) :stmts (:stmts p)})))
-                           sections))]
+                   (mapcat #(section-procs false %) sections)
+                   (mapcat #(section-procs true %) declaratives))]
     (vec (map-indexed (fn [i p] (assoc p :id i :start (Label.) :end (Label.))) ps))))
 
 (defn- section-table [procs]
@@ -544,12 +765,16 @@
            [(:section (first ps)) {:id (+ (count procs) j) :start (:start (first ps)) :last (:id (last ps))}]))
         (partition-by :section (filter :section procs))))
 
-(defn- gen-run [^ClassWriter cw cls d files procedure]
+(defn- gen-run [^ClassWriter cw cls d files sorts procedure]
   (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
         procs (flatten-procs procedure)
         sections (section-table procs)
         section-ends (into {} (map (fn [[_ s]] [(:last s) (:id s)])) sections)
-        ctx {:mv m :cls cls :data d :files files :procs procs :sections sections
+        decls (:declaratives procedure)
+        ctx {:mv m :cls cls :data d :files files :sorts sorts :procs procs :sections sections
+             :declaratives {:by-file (into {} (for [s decls, f (:files (:use s))] [f (:section s)]))
+                            :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode]
+                                                [mode (:section s)]))}
              :locals (atom []) :rets (atom []) :dispatch (Label.)}
         init (Label.)
         body (Label.)
@@ -559,6 +784,8 @@
     (jump ctx Opcodes/GOTO init)
     (mark ctx body)
     (doseq [p procs]
+      (when (and (:declarative p) (= p (first (filter :declarative procs))))
+        (gen-return ctx))
       (let [pctx (assoc ctx :section (:section p) :para-end (:end p))]
         (mark ctx (:start p))
         (gen-stmts pctx (:stmts p))
@@ -594,16 +821,44 @@
     (.visitMaxs m 0 0)
     (.visitEnd m)))
 
+(defn- semantic-error [msg] (throw (ex-info msg {:type :semantic-error})))
+
+(defn- key-spec
+  "[offset-in-record length duplicates?] for a key item, which must lie inside the record area."
+  [d area {:keys [ref duplicates]} file]
+  (let [n (data/resolve-data d ref)
+        rel (- (:offset n) (:offset area))]
+    (when (or (neg? rel) (> (+ rel (:size n)) (:size area)))
+      (semantic-error (str "Key " (:name ref) " of " file " is not part of its record")))
+    {:id (:id n) :spec [rel (:size n) (if duplicates 1 0)]}))
+
+(defn- sort-table [ast d]
+  (into {}
+        (map-indexed
+         (fn [i nm]
+           (let [area (or (get-in d [:fd-areas nm]) (semantic-error (str "SD " nm " has no record")))]
+             [nm {:field (str "S$" i) :name nm :area area}])))
+        (sort (:sds ast))))
+
 (defn- file-table [ast d]
-  (let [selects (:files ast)]
-    (doseq [fd (:fds ast) :when (not-any? #(= fd (:name %)) selects)]
-      (throw (ex-info (str "FD " fd " has no SELECT") {:type :semantic-error})))
+  (let [selects (remove #((:sds ast #{}) (:name %)) (:files ast))]
+    (doseq [fd (:fds ast) :when (not-any? #(= fd (:name %)) (:files ast))]
+      (semantic-error (str (if ((:sds ast #{}) fd) "SD " "FD ") fd " has no SELECT")))
     (into {}
           (map-indexed
            (fn [i sel]
-             (let [area (or (get-in d [:fd-areas (:name sel)])
-                            (throw (ex-info (str "SELECT " (:name sel) " has no FD with a record") {:type :semantic-error})))]
-               [(:name sel) {:field (str "F$" i) :name (:name sel) :sel sel :area area :status (:status sel)}])))
+             (let [nm (:name sel)
+                   area (or (get-in d [:fd-areas nm])
+                            (semantic-error (str "SELECT " nm " has no FD with a record")))
+                   _ (when (and (= :indexed (:org sel)) (nil? (:record-key sel)))
+                       (semantic-error (str "INDEXED file " nm " needs a RECORD KEY")))
+                   _ (when (and (= :relative (:org sel)) (not= :sequential (:access sel)) (nil? (:relative-key sel)))
+                       (semantic-error (str "RELATIVE file " nm " with " (name (:access sel)) " access needs a RELATIVE KEY")))
+                   keys (when (= :indexed (:org sel))
+                          (map #(key-spec d area % nm)
+                               (cons {:ref (:record-key sel)} (:alternate-keys sel))))]
+               [nm {:field (str "F$" i) :name nm :sel sel :area area :status (:status sel)
+                    :key-ids (mapv :id keys) :key-specs (vec (mapcat :spec keys))}])))
           selects)))
 
 (defn class-name [program-id]
@@ -616,6 +871,7 @@
   (let [d (data/analyze (:data ast))
         cls (class-name (:program-id ast))
         files (file-table ast d)
+        sorts (sort-table ast d)
         cw (proxy [ClassWriter] [(int ClassWriter/COMPUTE_FRAMES)]
              (getCommonSuperClass [_ _] "java/lang/Object"))]
     (.visit cw Opcodes/V17 (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_FINAL Opcodes/ACC_SUPER) cls nil "java/lang/Object" nil)
@@ -623,6 +879,8 @@
     (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "WS" "[B" nil nil))
     (doseq [f (vals files)]
       (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field f) (str "L" FILE ";") nil nil)))
+    (doseq [sf (vals sorts)]
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field sf) (str "L" SORT ";") nil nil)))
 
     (let [m (.visitMethod cw Opcodes/ACC_STATIC "<clinit>" "()V" nil nil)
           ctx {:mv m :cls cls}]
@@ -634,16 +892,25 @@
         (.visitTypeInsn m Opcodes/NEW FILE)
         (insn ctx Opcodes/DUP)
         (ldc ctx (:name f))
-        (push-bool ctx (= :line (:org (:sel f))))
+        (push-int ctx ({:line 0 :record 1 :relative 2 :indexed 3} (:org (:sel f))))
+        (push-int ctx ({:sequential 0 :random 1 :dynamic 2} (:access (:sel f))))
         (push-bool ctx (:optional (:sel f)))
         (push-int ctx (:size (:area f)))
-        (.visitMethodInsn m Opcodes/INVOKESPECIAL FILE "<init>" (str "(" STR "ZZI)V") false)
+        (push-int-array ctx (:key-specs f))
+        (.visitMethodInsn m Opcodes/INVOKESPECIAL FILE "<init>" (str "(" STR "IIZI[I)V") false)
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field f) (str "L" FILE ";")))
+      (doseq [sf (vals sorts)]
+        (.visitTypeInsn m Opcodes/NEW SORT)
+        (insn ctx Opcodes/DUP)
+        (ldc ctx (:name sf))
+        (push-int ctx (:size (:area sf)))
+        (.visitMethodInsn m Opcodes/INVOKESPECIAL SORT "<init>" (str "(" STR "I)V") false)
+        (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field sf) (str "L" SORT ";")))
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (gen-run cw cls d files (:procedure ast))
+    (gen-run cw cls d files sorts (:procedure ast))
 
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "main" "([Ljava/lang/String;)V" nil nil)]
       (.visitCode m)

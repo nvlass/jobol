@@ -280,3 +280,101 @@
   (testing "malformed REPLACE is reported"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"REPLACE needs at least one"
                           (c/compile-source (program [] "    REPLACE ."))))))
+
+(deftest sequential-rewrite
+  (let [path (temp-path ".dat")]
+    (is (= "43\nAAAAA|XXXXX|CCCCC\n"
+           (run-src (file-program path "FILE STATUS IS FS" ["01 FS PIC XX." "01 A PIC X(5)." "01 B PIC X(5)." "01 C PIC X(5)."]
+                                  "    OPEN OUTPUT F"
+                                  "    WRITE R FROM \"AAAAA\" WRITE R FROM \"BBBBB\" WRITE R FROM \"CCCCC\""
+                                  "    CLOSE F"
+                                  "    OPEN I-O F"
+                                  "    REWRITE R FROM \"?????\" DISPLAY FS"
+                                  "    READ F READ F"
+                                  "    REWRITE R FROM \"XXXXX\""
+                                  "    CLOSE F"
+                                  "    OPEN INPUT F"
+                                  "    READ F INTO A READ F INTO B READ F INTO C"
+                                  "    DISPLAY A \"|\" B \"|\" C"
+                                  "    CLOSE F.")))))
+  (testing "keyed verbs are rejected on sequential files"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"DELETE needs a RELATIVE or INDEXED file"
+                          (c/compile-source (file-program "x" "" [] "    DELETE F RECORD."))))))
+
+(deftest declaratives
+  (let [missing (temp-path ".nope")
+        empty-file (doto (temp-path ".dat") (spit ""))]
+    (testing "a USE procedure for the file runs instead of aborting, then execution continues"
+      (is (= "IN DECLARATIVE\nCONTINUED\n"
+             (run-src (file-program missing "" []
+                                    "DECLARATIVES."
+                                    "F-ERR SECTION."
+                                    "    USE AFTER STANDARD ERROR PROCEDURE ON F."
+                                    "    DISPLAY \"IN DECLARATIVE\"."
+                                    "END DECLARATIVES."
+                                    "MAIN SECTION."
+                                    "    OPEN INPUT F"
+                                    "    DISPLAY \"CONTINUED\""
+                                    "    STOP RUN.")))))
+    (testing "USE ON INPUT catches end of file when READ has no AT END"
+      (is (= "EOF VIA USE\nDONE\n"
+             (run-src (file-program empty-file "" []
+                                    "DECLARATIVES."
+                                    "INPUT-ERR SECTION."
+                                    "    USE AFTER ERROR PROCEDURE ON INPUT."
+                                    "    DISPLAY \"EOF VIA USE\"."
+                                    "END DECLARATIVES."
+                                    "MAIN SECTION."
+                                    "    OPEN INPUT F READ F"
+                                    "    DISPLAY \"DONE\""
+                                    "    CLOSE F STOP RUN.")))))
+    (testing "an AT END phrase takes precedence over the declarative"
+      (is (= "AT END\n"
+             (run-src (file-program empty-file "" []
+                                    "DECLARATIVES."
+                                    "INPUT-ERR SECTION."
+                                    "    USE AFTER ERROR PROCEDURE ON INPUT."
+                                    "    DISPLAY \"USE\"."
+                                    "END DECLARATIVES."
+                                    "MAIN SECTION."
+                                    "    OPEN INPUT F"
+                                    "    READ F AT END DISPLAY \"AT END\" END-READ"
+                                    "    CLOSE F STOP RUN.")))))
+    (testing "declaratives are never reached by falling through"
+      (is (= "MAIN\n"
+             (run-src (file-program missing "FILE STATUS IS FS" ["01 FS PIC XX."]
+                                    "DECLARATIVES."
+                                    "F-ERR SECTION."
+                                    "    USE AFTER ERROR PROCEDURE ON F."
+                                    "    DISPLAY \"NEVER\"."
+                                    "END DECLARATIVES."
+                                    "MAIN SECTION."
+                                    "    DISPLAY \"MAIN\".")))))))
+
+(deftest sort-semantics
+  (let [src (str/join "\n" [">>SOURCE FORMAT FREE"
+                            "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                            "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION." "FILE-CONTROL."
+                            "    SELECT S ASSIGN TO \"work\"."
+                            "DATA DIVISION." "FILE SECTION."
+                            "SD S." "01 SR." "   05 SK PIC S99." "   05 SN PIC X."
+                            "WORKING-STORAGE SECTION."
+                            "01 DONE PIC X."
+                            "PROCEDURE DIVISION."
+                            "MAIN."
+                            "    SORT S ON ASCENDING KEY SK INPUT PROCEDURE FEED OUTPUT PROCEDURE SHOW"
+                            "    SORT S ON DESCENDING KEY SN INPUT PROCEDURE FEED OUTPUT PROCEDURE SHOW"
+                            "    STOP RUN."
+                            "FEED."
+                            "    MOVE 5 TO SK MOVE \"A\" TO SN RELEASE SR"
+                            "    MOVE -3 TO SK MOVE \"B\" TO SN RELEASE SR"
+                            "    MOVE 5 TO SK MOVE \"C\" TO SN RELEASE SR"
+                            "    MOVE 0 TO SK RELEASE SR FROM \"00D\"."
+                            "SHOW."
+                            "    MOVE \"N\" TO DONE"
+                            "    PERFORM UNTIL DONE = \"Y\""
+                            "        RETURN S AT END MOVE \"Y\" TO DONE NOT AT END DISPLAY SK SN WITH NO ADVANCING DISPLAY \" \" WITH NO ADVANCING END-RETURN"
+                            "    END-PERFORM"
+                            "    DISPLAY \"\"."])]
+    (is (= "-03B +00D +05A +05C \n+00D +05C -03B +05A \n" (run-src src))
+        "signed numeric keys, stable for equal keys, keys chosen per SORT statement")))

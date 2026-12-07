@@ -42,6 +42,11 @@
       (= :cond-name (:t obj)) {:value (:ref obj)}
       :else (throw (ex-info "EVALUATE: WHEN with a condition needs EVALUATE TRUE" {:obj obj})))))
 
+(defn- from-or-clause
+  "WRITE/REWRITE children: the FROM operand is an expression (:t), everything else a clause map."
+  [x]
+  (if (:t x) {:from x} x))
+
 (def ^:private xf
   {:WORD identity
    :program (fn [& parts] (apply merge parts))
@@ -51,21 +56,32 @@
    :io-section (fn [& selects] {:files (vec selects)})
    :select (fn [& xs]
              (let [[opt xs] (if (= :optional (first xs)) [true (rest xs)] [false xs])]
-               (apply merge {:name (first xs) :optional opt :org :record} (rest xs))))
+               (apply merge-with (fn [a b] (if (vector? a) (into a b) b))
+                      {:name (first xs) :optional opt :org :record :access :sequential :alternate-keys []}
+                      (rest xs))))
    :optional (constantly :optional)
    :assign (fn [x] {:assign x})
    :organization (fn [org] {:org org})
    :line-sequential (constantly :line)
    :record-sequential (constantly :record)
-   :access (constantly {})
+   :indexed (constantly :indexed)
+   :relative (constantly :relative)
+   :access (fn [a] {:access (keyword (str/lower-case a))})
+   :record-key (fn [r] {:record-key r})
+   :alternate-key (fn ([r] {:alternate-keys [{:ref r}]}) ([r _] {:alternate-keys [{:ref r :duplicates true}]}))
+   :duplicates (constantly :duplicates)
+   :relative-key (fn [r] {:relative-key r})
    :file-status (fn [r] {:status r})
    :data-division (fn [& secs]
                     (let [fds (mapcat :fds (filter map? secs))]
                       {:data (vec (concat (mapcat :entries fds) (apply concat (remove map? secs))))
-                       :fds (mapv :fd fds)}))
+                       :fds (mapv :fd fds)
+                       :sds (set (map :fd (filter :sd fds)))}))
    :file-section (fn [& fds] {:fds fds})
    :fd (fn [nm & entries]
          {:fd nm :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)})
+   :sd (fn [nm & entries]
+         {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)})
    :storage-section (fn [& entries] entries)
    :data-entry (fn [level & xs]
                  (let [[nm clauses] (if (string? (first xs)) [(first xs) (rest xs)] [nil xs])]
@@ -82,9 +98,18 @@
    :usage-kind identity
 
    :proc-division (fn [& xs]
-                    {:procedure {:leading (vec (apply concat (filter vector? xs)))
+                    {:procedure {:declaratives (vec (some :declaratives xs))
+                                 :leading (vec (apply concat (filter vector? xs)))
                                  :paras (vec (filter :para xs))
                                  :sections (vec (filter :section xs))}})
+   :declaratives (fn [& secs] {:declaratives (vec secs)})
+   :decl-section (fn [nm use & xs]
+                   {:section nm
+                    :use use
+                    :leading (vec (apply concat (filter vector? xs)))
+                    :paras (vec (filter map? xs))})
+   :use (fn [& xs] (if (keyword? (first xs)) {:mode (first xs)} {:files (vec xs)}))
+   :use-mode {"INPUT" :input "OUTPUT" :output "EXTEND" :extend "I-O" :i-o}
    :section (fn [nm & xs]
               {:section nm
                :leading (vec (apply concat (filter vector? xs)))
@@ -160,15 +185,29 @@
    :open-mode {"INPUT" :input "OUTPUT" :output "EXTEND" :extend "I-O" :i-o}
    :close (fn [& files] {:op :close :files (vec files)})
    :read (fn [f & xs] (apply merge {:op :read :file f} xs))
+   :next (constantly {:next true})
    :into (fn [r] {:into r})
+   :key-is (fn [r] {:key r})
+   :invalid-key (fn [body] {:invalid-key body})
+   :not-invalid-key (fn [body] {:not-invalid-key body})
    :at-end (fn [body] {:at-end body})
    :not-at-end (fn [body] {:not-at-end body})
-   :write (fn [rec & xs]
-            (merge {:op :write :record rec}
-                   (some #(when (:advancing %) %) xs)
-                   (when-let [from (first (remove :advancing xs))] {:from from})))
+   :write (fn [rec & xs] (apply merge {:op :write :record rec} (map from-or-clause xs)))
+   :rewrite (fn [rec & xs] (apply merge {:op :rewrite :record rec} (map from-or-clause xs)))
+   :delete (fn [f & xs] (apply merge {:op :delete :file f} xs))
+   :start (fn [f & xs] (apply merge {:op :start :file f} xs))
+   :start-key (fn [op r] {:key r :key-op op})
    :advancing (fn [when-kw n] {:advancing (keyword (str/lower-case when-kw)) :lines n})
    :page (constantly :page)
+   :sort (fn [f & xs] (apply merge-with into {:op :sort :file f :keys []} xs))
+   :merge (fn [f & xs] (apply merge-with into {:op :merge :file f :keys []} xs))
+   :sort-key (fn [dir & refs] {:keys (mapv (fn [r] {:descending (= dir "DESCENDING") :ref r}) refs)})
+   :using (fn [& fs] {:using (vec fs)})
+   :giving (fn [& fs] {:giving (vec fs)})
+   :input-procedure (fn [& ps] {:input-procedure (vec ps)})
+   :output-procedure (fn [& ps] {:output-procedure (vec ps)})
+   :release (fn ([r] {:op :release :record r}) ([r from] {:op :release :record r :from from}))
+   :return (fn [f & xs] (apply merge {:op :return :file f} xs))
    :goto (fn [p] {:op :goto :proc p})
    :stop-run (constantly {:op :stop})
    :goback (constantly {:op :stop})

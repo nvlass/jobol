@@ -22,19 +22,26 @@ skipped-body = #'(?s)(?:(?!\b(?:INPUT-OUTPUT\s+SECTION|I-O-CONTROL|(?:DATA|PROCE
 
 select = <'SELECT'> optional? WORD select-clause* <'.'>
 optional = <'OPTIONAL'>
-<select-clause> = assign | organization | access | file-status
+<select-clause> = assign | organization | access | file-status | record-key | alternate-key | relative-key
 assign = <'ASSIGN' 'TO'?> (string-lit | WORD)
-organization = <('ORGANIZATION' 'IS'?)?> (line-sequential | record-sequential)
+organization = <('ORGANIZATION' 'IS'?)?> (line-sequential | record-sequential | indexed | relative)
 line-sequential = <'LINE' 'SEQUENTIAL'>
 record-sequential = <'RECORD'? 'BINARY'? 'SEQUENTIAL'>
-access = <'ACCESS' 'MODE'? 'IS'? 'SEQUENTIAL'>
+indexed = <'INDEXED'>
+relative = <'RELATIVE'>
+access = <'ACCESS' 'MODE'? 'IS'?> ('SEQUENTIAL' | 'RANDOM' | 'DYNAMIC')
+record-key = <'RECORD' 'KEY'? 'IS'?> ref
+alternate-key = <'ALTERNATE' 'RECORD'? 'KEY'? 'IS'?> ref duplicates?
+duplicates = <'WITH'? 'DUPLICATES'>
+relative-key = <'RELATIVE' 'KEY'? 'IS'?> ref
 file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 (* ---------- DATA ---------- *)
 
 data-division = <'DATA' 'DIVISION' '.'> file-section? storage-section*
-file-section = <'FILE' 'SECTION' '.'> fd*
+file-section = <'FILE' 'SECTION' '.'> (fd | sd)*
 fd = <'FD'> WORD <fd-clause>* <'.'> data-entry*
+sd = <'SD'> WORD <fd-clause>* <'.'> data-entry*
 fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
           | 'BLOCK' 'CONTAINS'? integer ('TO' integer)? ('RECORDS' | 'CHARACTERS')?
           | 'LABEL' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? ('STANDARD' | 'OMITTED')
@@ -58,7 +65,11 @@ usage-kind = 'DISPLAY' | 'COMP' | 'COMP-3' | 'COMP-5' | 'COMPUTATIONAL' | 'COMPU
 
 (* ---------- PROCEDURE ---------- *)
 
-proc-division = <'PROCEDURE' 'DIVISION' '.'> sentence* paragraph* section*
+proc-division = <'PROCEDURE' 'DIVISION' '.'> declaratives? sentence* paragraph* section*
+declaratives = <'DECLARATIVES' '.'> decl-section+ <'END' 'DECLARATIVES' '.'>
+decl-section = WORD <'SECTION' '.'> use sentence* paragraph*
+use = <'USE' 'GLOBAL'? 'AFTER' 'STANDARD'? ('ERROR' | 'EXCEPTION') 'PROCEDURE' 'ON'?> (use-mode | WORD+) <'.'>
+use-mode = 'INPUT' | 'OUTPUT' | 'I-O' | 'EXTEND'
 section = WORD <'SECTION' '.'> sentence* paragraph*
 paragraph = WORD <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
@@ -68,7 +79,8 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
             | add-to | add-giving | sub-from | sub-giving | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
             | if | evaluate | perform | goto
-            | open | close | read | write
+            | open | close | read | write | rewrite | delete | start
+            | sort | merge | release | return
             | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue
 
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
@@ -98,14 +110,36 @@ open-group = open-mode WORD+
 open-mode = 'INPUT' | 'OUTPUT' | 'EXTEND' | 'I-O'
 close = <'CLOSE'> WORD+
 (* AT END / NOT AT END make READ conditional: it then needs END-READ or the sentence period. *)
-read = <'READ'> WORD <'NEXT'?> <'RECORD'?> into? (read-handlers | <'END-READ'?>)
-<read-handlers> = (at-end not-at-end? | not-at-end) (<'END-READ'> | &'.')
+(* AT END / INVALID KEY make the I/O verbs conditional: they then need END-x or the sentence period. *)
+read = <'READ'> WORD next? <'RECORD'?> into? key-is?
+       ((at-end not-at-end? | not-at-end | key-handlers) (<'END-READ'> | &'.') | <'END-READ'?>)
+next = <'NEXT'>
 into = <'INTO'> ref
+key-is = <'KEY' 'IS'?> ref
 at-end = <'AT'? 'END'> stmts
 not-at-end = <'NOT' 'AT'? 'END'> stmts
-write = <'WRITE'> ref (<'FROM'> operand)? advancing? <'END-WRITE'?>
+<key-handlers> = invalid-key not-invalid-key? | not-invalid-key
+invalid-key = <'INVALID' 'KEY'?> stmts
+not-invalid-key = <'NOT' 'INVALID' 'KEY'?> stmts
+write = <'WRITE'> ref (<'FROM'> operand)? advancing?
+        (key-handlers (<'END-WRITE'> | &'.') | <'END-WRITE'?>)
+rewrite = <'REWRITE'> ref (<'FROM'> operand)? (key-handlers (<'END-REWRITE'> | &'.') | <'END-REWRITE'?>)
+delete = <'DELETE'> WORD <'RECORD'?> (key-handlers (<'END-DELETE'> | &'.') | <'END-DELETE'?>)
+start = <'START'> WORD start-key? (key-handlers (<'END-START'> | &'.') | <'END-START'?>)
+start-key = <'KEY'> rel-op ref
 advancing = ('BEFORE' | 'AFTER') <'ADVANCING'?> (operand <('LINE' | 'LINES')?> | page)
 page = <'PAGE'>
+
+sort = <'SORT'> WORD sort-key+ <dup-order>? (input-procedure | using) (output-procedure | giving)
+merge = <'MERGE'> WORD sort-key+ <dup-order>? using (output-procedure | giving)
+sort-key = <'ON'?> ('ASCENDING' | 'DESCENDING') <'KEY'? 'IS'?> ref+
+dup-order = 'WITH'? 'DUPLICATES' 'IN'? 'ORDER'?
+using = <'USING'> WORD+
+giving = <'GIVING'> WORD+
+input-procedure = <'INPUT' 'PROCEDURE' 'IS'?> proc-name (<'THRU' | 'THROUGH'> proc-name)?
+output-procedure = <'OUTPUT' 'PROCEDURE' 'IS'?> proc-name (<'THRU' | 'THROUGH'> proc-name)?
+release = <'RELEASE'> ref (<'FROM'> operand)?
+return = <'RETURN'> WORD <'RECORD'?> into? at-end not-at-end? (<'END-RETURN'> | &'.')
 
 (* An IF without END-IF is closed by the sentence-ending period. *)
 if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts)? (<'END-IF'> | &'.')

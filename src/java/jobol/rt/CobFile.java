@@ -3,114 +3,354 @@ package jobol.rt;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
-// Sequential files. Every operation returns a COBOL file-status code as an int
-// (0 = "00", 10 = "10" end of file, 35 = file not found, ...).
+// COBOL files. Every operation returns a file-status code as an int (0 = "00", 10 = "10" end of
+// file, 23 = record not found, 35 = file not found, ...).
+//
+// On disk: LINE SEQUENTIAL is text; SEQUENTIAL is fixed-length records back to back; RELATIVE and
+// INDEXED are fixed slots of one flag byte ('Y' = live) plus the record. Relative record n is slot n-1.
+// Indexes are rebuilt in memory on OPEN: one sorted map per key, key bytes compared unsigned.
 public final class CobFile {
-    public static final int INPUT = 1, OUTPUT = 2, EXTEND = 3;
+    public static final int INPUT = 1, OUTPUT = 2, EXTEND = 3, IO = 4;
+    public static final int LINE = 0, SEQUENTIAL = 1, RELATIVE = 2, INDEXED = 3;
+    public static final int ACC_SEQUENTIAL = 0, ACC_RANDOM = 1, ACC_DYNAMIC = 2;
+    public static final int NEXT = 0, BY_KEY = 1;
+    public static final int START_EQ = 0, START_GT = 1, START_GE = 2;
+
+    private static final byte LIVE = 'Y', DELETED = 'D';
 
     private final String name;
-    private final boolean lineSequential;
+    private final int org;
+    private final int access;
     private final boolean optional;
     private final int recordSize;
+    private final int[][] keys;
 
     private int mode = 0;
+    private int lastOpenMode = 0;
+    private boolean missing;
+    private boolean atEnd;
+    private boolean canRewrite;
+    private long lastSlot = -1;
+
     private InputStream in;
     private OutputStream out;
-    private boolean atEnd;
     private final ByteArrayOutputStream line = new ByteArrayOutputStream();
 
-    public CobFile(String name, boolean lineSequential, boolean optional, int recordSize) {
+    private RandomAccessFile raf;
+    private long seqPos;
+    private long nextWrite;
+
+    private List<TreeMap<Key, List<Long>>> index;
+    private int keyOfReference;
+    private Key lastKey;
+    private int lastDup;
+    private Key startKey;
+    private boolean startInclusive;
+
+    // keys: {offset in record, length, duplicates allowed (0/1)} * n, primary key first.
+    public CobFile(String name, int org, int access, boolean optional, int recordSize, int[] keys) {
         this.name = name;
-        this.lineSequential = lineSequential;
+        this.org = org;
+        this.access = access;
         this.optional = optional;
         this.recordSize = recordSize;
+        this.keys = new int[keys.length / 3][];
+        for (int i = 0; i < this.keys.length; i++) {
+            this.keys[i] = new int[] {keys[3 * i], keys[3 * i + 1], keys[3 * i + 2]};
+        }
     }
 
+    // ------------------------------------------------------------------ open / close
+
     public int open(String path, int openMode) {
+        lastOpenMode = openMode;
         if (mode != 0) return 41;
         Path p = Paths.get(path.trim());
+        boolean exists = Files.exists(p);
         int status = 0;
+        missing = false;
         try {
-            switch (openMode) {
-                case INPUT:
-                    if (Files.exists(p)) in = new BufferedInputStream(Files.newInputStream(p));
-                    else if (optional) { in = null; status = 5; }
-                    else return 35;
-                    break;
-                case OUTPUT:
-                    out = new BufferedOutputStream(Files.newOutputStream(p));
-                    break;
-                case EXTEND:
-                    if (!Files.exists(p)) {
-                        if (!optional) return 35;
-                        status = 5;
-                    }
-                    out = new BufferedOutputStream(Files.newOutputStream(p, StandardOpenOption.CREATE, StandardOpenOption.APPEND));
-                    break;
-                default:
-                    return 37;
+            if (!exists && openMode != OUTPUT) {
+                if (!optional) return 35;
+                status = 5;
+                if (openMode == INPUT) missing = true;
             }
-        } catch (AccessDeniedException e) {
+            if (org == LINE) {
+                switch (openMode) {
+                    case INPUT:
+                        if (!missing) in = new BufferedInputStream(Files.newInputStream(p));
+                        break;
+                    case OUTPUT:
+                        out = new BufferedOutputStream(Files.newOutputStream(p));
+                        break;
+                    case EXTEND:
+                        out = new BufferedOutputStream(Files.newOutputStream(p, StandardOpenOption.CREATE, StandardOpenOption.APPEND));
+                        break;
+                    default:
+                        return 37;
+                }
+            } else if (!missing) {
+                raf = new RandomAccessFile(p.toFile(), openMode == INPUT ? "r" : "rw");
+                if (openMode == OUTPUT) raf.setLength(0);
+                nextWrite = openMode == EXTEND ? slotCount() : 0;
+                if (org == INDEXED) buildIndex();
+            }
+        } catch (AccessDeniedException | FileNotFoundException e) {
             return 37;
         } catch (IOException e) {
             return 30;
         }
         mode = openMode;
         atEnd = false;
+        canRewrite = false;
+        lastSlot = -1;
+        seqPos = 0;
+        keyOfReference = 0;
+        lastKey = null;
+        startKey = null;
         return status;
     }
 
-    public int read(byte[] m, int off) {
-        if (mode != INPUT) return 47;
-        if (atEnd) return 46;
-        if (in == null) { atEnd = true; return 10; }
+    public int close() {
+        if (mode == 0) return 42;
+        mode = 0;
         try {
-            if (lineSequential) {
-                line.reset();
-                int c;
-                while ((c = in.read()) != -1 && c != '\n') line.write(c);
-                if (c == -1 && line.size() == 0) { atEnd = true; return 10; }
-                byte[] b = line.toByteArray();
-                int n = b.length;
-                if (n > 0 && b[n - 1] == '\r') n--;
-                int k = Math.min(n, recordSize);
-                System.arraycopy(b, 0, m, off, k);
-                for (int i = k; i < recordSize; i++) m[off + i] = ' ';
-                return n > recordSize ? 6 : 0;
-            }
-            int n = in.readNBytes(m, off, recordSize);
-            if (n == 0) { atEnd = true; return 10; }
-            for (int i = n; i < recordSize; i++) m[off + i] = ' ';
-            return n < recordSize ? 4 : 0;
+            if (in != null) in.close();
+            if (out != null) out.close();
+            if (raf != null) raf.close();
+            return 0;
+        } catch (IOException e) {
+            return 30;
+        } finally {
+            in = null;
+            out = null;
+            raf = null;
+            index = null;
+        }
+    }
+
+    public void closeQuietly() {
+        if (mode != 0) close();
+    }
+
+    // ------------------------------------------------------------------ read
+
+    // how: NEXT (sequential) or BY_KEY (random: relKey for RELATIVE, key keyIdx taken from the record for INDEXED)
+    public int read(byte[] m, int off, int how, int keyIdx, int relKey) {
+        if (mode != INPUT && mode != IO) return 47;
+        canRewrite = false;
+        if (missing) {
+            if (atEnd) return 46;
+            atEnd = true;
+            return 10;
+        }
+        try {
+            int status;
+            if (org == LINE) status = readLine(m, off);
+            else if (org == SEQUENTIAL) status = readSequential(m, off);
+            else if (org == RELATIVE) status = how == NEXT ? readRelativeNext(m, off) : readRelativeKey(m, off, relKey);
+            else status = how == NEXT ? readIndexedNext(m, off) : readIndexedKey(m, off, keyIdx);
+            canRewrite = status < 10;
+            return status;
         } catch (IOException e) {
             return 30;
         }
     }
 
-    // advancing: 0 = none, 1 = BEFORE, 2 = AFTER; lines < 0 means PAGE.
-    public int write(byte[] m, int off, int len, int advancing, int lines) {
-        if (mode != OUTPUT && mode != EXTEND) return 48;
-        try {
-            if (!lineSequential) {
-                out.write(m, off, recordSize);
+    private int readLine(byte[] m, int off) throws IOException {
+        if (atEnd) return 46;
+        line.reset();
+        int c;
+        while ((c = in.read()) != -1 && c != '\n') line.write(c);
+        if (c == -1 && line.size() == 0) { atEnd = true; return 10; }
+        byte[] b = line.toByteArray();
+        int n = b.length;
+        if (n > 0 && b[n - 1] == '\r') n--;
+        int k = Math.min(n, recordSize);
+        System.arraycopy(b, 0, m, off, k);
+        for (int i = k; i < recordSize; i++) m[off + i] = ' ';
+        return n > recordSize ? 6 : 0;
+    }
+
+    private int readSequential(byte[] m, int off) throws IOException {
+        if (atEnd) return 46;
+        if (seqPos >= slotCount()) { atEnd = true; return 10; }
+        raf.seek(seqPos * recordSize);
+        raf.readFully(m, off, recordSize);
+        lastSlot = seqPos++;
+        return 0;
+    }
+
+    private int readRelativeNext(byte[] m, int off) throws IOException {
+        if (atEnd) return 46;
+        long n = slotCount();
+        for (long s = seqPos; s < n; s++) {
+            if (readSlot(s, m, off)) {
+                lastSlot = s;
+                seqPos = s + 1;
                 return 0;
             }
-            int end = len;
-            while (end > 0 && m[off + end - 1] == ' ') end--;
-            if (advancing == 2) feed(lines, true);
-            out.write(m, off, end);
-            if (advancing == 1) feed(lines, false);
-            else out.write('\n');
+        }
+        atEnd = true;
+        return 10;
+    }
+
+    private int readRelativeKey(byte[] m, int off, int relKey) throws IOException {
+        long s = relKey - 1L;
+        if (s < 0 || s >= slotCount() || !readSlot(s, m, off)) return 23;
+        lastSlot = s;
+        seqPos = s + 1;
+        atEnd = false;
+        return 0;
+    }
+
+    private int readIndexedKey(byte[] m, int off, int k) throws IOException {
+        Key key = keyOf(m, off, k);
+        List<Long> slots = index.get(k).get(key);
+        if (slots == null) return 23;
+        long s = slots.get(0);
+        readSlot(s, m, off);
+        lastSlot = s;
+        keyOfReference = k;
+        lastKey = key;
+        lastDup = 0;
+        startKey = null;
+        atEnd = false;
+        return 0;
+    }
+
+    private int readIndexedNext(byte[] m, int off) throws IOException {
+        if (atEnd) return 46;
+        TreeMap<Key, List<Long>> t = index.get(keyOfReference);
+        Key k;
+        List<Long> slots;
+        int dup = 0;
+        List<Long> current = lastKey == null ? null : t.get(lastKey);
+        if (current != null && lastDup + 1 < current.size()) {
+            k = lastKey;
+            slots = current;
+            dup = lastDup + 1;
+        } else {
+            Map.Entry<Key, List<Long>> e;
+            if (lastKey != null) e = t.higherEntry(lastKey);
+            else if (startKey != null) e = startInclusive ? t.ceilingEntry(startKey) : t.higherEntry(startKey);
+            else e = t.firstEntry();
+            if (e == null) { atEnd = true; return 10; }
+            k = e.getKey();
+            slots = e.getValue();
+        }
+        long s = slots.get(dup);
+        readSlot(s, m, off);
+        lastSlot = s;
+        lastKey = k;
+        lastDup = dup;
+        return 0;
+    }
+
+    // ------------------------------------------------------------------ start
+
+    public int start(byte[] m, int off, int op, int keyIdx, int relKey) {
+        if (mode != INPUT && mode != IO) return 47;
+        canRewrite = false;
+        atEnd = false;
+        if (missing) return 23;
+        try {
+            if (org == RELATIVE) {
+                long n = slotCount();
+                long from = op == START_GT ? relKey : relKey - 1L;
+                for (long s = Math.max(0, from); s < n; s++) {
+                    if (isLive(s)) {
+                        if (op == START_EQ && s != relKey - 1L) return 23;
+                        seqPos = s;
+                        return 0;
+                    }
+                    if (op == START_EQ) return 23;
+                }
+                return 23;
+            }
+            if (org != INDEXED) return 30;
+            Key key = keyOf(m, off, keyIdx);
+            TreeMap<Key, List<Long>> t = index.get(keyIdx);
+            Key found = op == START_EQ ? (t.containsKey(key) ? key : null)
+                      : op == START_GT ? t.higherKey(key) : t.ceilingKey(key);
+            if (found == null) return 23;
+            keyOfReference = keyIdx;
+            lastKey = null;
+            startKey = key;
+            startInclusive = op != START_GT;
             return 0;
+        } catch (IOException e) {
+            return 30;
+        }
+    }
+
+    // ------------------------------------------------------------------ write / rewrite / delete
+
+    // advancing (LINE SEQUENTIAL only): 0 = none, 1 = BEFORE, 2 = AFTER; lines < 0 means PAGE.
+    public int write(byte[] m, int off, int len, int advancing, int lines, int relKey) {
+        boolean keyed = org == RELATIVE || org == INDEXED;
+        boolean ok = mode == OUTPUT || mode == EXTEND || (keyed && mode == IO && access != ACC_SEQUENTIAL);
+        if (!ok) return 48;
+        canRewrite = false;
+        try {
+            switch (org) {
+                case LINE: {
+                    int end = len;
+                    while (end > 0 && m[off + end - 1] == ' ') end--;
+                    if (advancing == 2) feed(lines, true);
+                    out.write(m, off, end);
+                    if (advancing == 1) feed(lines, false);
+                    else out.write('\n');
+                    return 0;
+                }
+                case SEQUENTIAL:
+                    raf.seek(raf.length());
+                    raf.write(m, off, recordSize);
+                    return 0;
+                case RELATIVE: {
+                    long s;
+                    if (access == ACC_SEQUENTIAL) s = nextWrite;
+                    else {
+                        s = relKey - 1L;
+                        if (s < 0) return 24;
+                        if (s < slotCount() && isLive(s)) return 22;
+                    }
+                    writeSlot(s, m, off, LIVE);
+                    lastSlot = s;
+                    nextWrite = s + 1;
+                    return 0;
+                }
+                default: {
+                    int status = 0;
+                    for (int k = 0; k < keys.length; k++) {
+                        if (index.get(k).containsKey(keyOf(m, off, k))) {
+                            if (keys[k][2] == 0) return 22;
+                            status = 2;
+                        }
+                    }
+                    long s = slotCount();
+                    writeSlot(s, m, off, LIVE);
+                    addToIndex(s, m, off);
+                    lastSlot = s;
+                    return status;
+                }
+            }
         } catch (IOException e) {
             return 30;
         }
@@ -121,23 +361,159 @@ public final class CobFile {
         for (int i = before ? 1 : 0; i < lines; i++) out.write('\n');
     }
 
-    public int close() {
-        if (mode == 0) return 42;
-        mode = 0;
+    public int rewrite(byte[] m, int off, int relKey) {
+        if (mode != IO) return 49;
+        boolean afterRead = canRewrite;
+        canRewrite = false;
         try {
-            if (in != null) in.close();
-            if (out != null) out.close();
-            return 0;
+            switch (org) {
+                case SEQUENTIAL:
+                    if (!afterRead) return 43;
+                    raf.seek(lastSlot * recordSize);
+                    raf.write(m, off, recordSize);
+                    return 0;
+                case RELATIVE: {
+                    long s = access == ACC_SEQUENTIAL ? (afterRead ? lastSlot : -1) : relKey - 1L;
+                    if (access == ACC_SEQUENTIAL && !afterRead) return 43;
+                    if (s < 0 || s >= slotCount() || !isLive(s)) return 23;
+                    writeSlot(s, m, off, LIVE);
+                    return 0;
+                }
+                case INDEXED: {
+                    List<Long> slots = index.get(0).get(keyOf(m, off, 0));
+                    if (access == ACC_SEQUENTIAL) {
+                        if (!afterRead) return 43;
+                        if (slots == null || slots.get(0) != lastSlot) return 21;
+                    }
+                    if (slots == null) return 23;
+                    long s = slots.get(0);
+                    byte[] old = new byte[recordSize];
+                    readSlot(s, old, 0);
+                    for (int k = 1; k < keys.length; k++) {
+                        List<Long> other = index.get(k).get(keyOf(m, off, k));
+                        if (keys[k][2] == 0 && other != null && !(other.size() == 1 && other.get(0) == s)) return 22;
+                    }
+                    removeFromIndex(s, old, 0);
+                    writeSlot(s, m, off, LIVE);
+                    addToIndex(s, m, off);
+                    return 0;
+                }
+                default:
+                    return 30;
+            }
         } catch (IOException e) {
             return 30;
-        } finally {
-            in = null;
-            out = null;
         }
     }
 
-    public void closeQuietly() {
-        if (mode != 0) close();
+    public int delete(byte[] m, int off, int relKey) {
+        if (mode != IO) return 49;
+        boolean afterRead = canRewrite;
+        canRewrite = false;
+        try {
+            long s;
+            if (access == ACC_SEQUENTIAL) {
+                if (!afterRead) return 43;
+                s = lastSlot;
+            } else if (org == RELATIVE) {
+                s = relKey - 1L;
+            } else {
+                List<Long> slots = index.get(0).get(keyOf(m, off, 0));
+                if (slots == null) return 23;
+                s = slots.get(0);
+            }
+            if (s < 0 || s >= slotCount() || !isLive(s)) return 23;
+            if (org == INDEXED) {
+                byte[] old = new byte[recordSize];
+                readSlot(s, old, 0);
+                removeFromIndex(s, old, 0);
+            }
+            raf.seek(s * slotSize());
+            raf.write(DELETED);
+            return 0;
+        } catch (IOException e) {
+            return 30;
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    public int recordSize() {
+        return recordSize;
+    }
+
+    public int lastRecordNumber() {
+        return (int) (lastSlot + 1);
+    }
+
+    public int lastOpenMode() {
+        return mode != 0 ? mode : lastOpenMode;
+    }
+
+    private int slotSize() {
+        return org == SEQUENTIAL ? recordSize : recordSize + 1;
+    }
+
+    private long slotCount() throws IOException {
+        return raf.length() / slotSize();
+    }
+
+    private boolean isLive(long s) throws IOException {
+        raf.seek(s * slotSize());
+        return raf.read() == LIVE;
+    }
+
+    private boolean readSlot(long s, byte[] m, int off) throws IOException {
+        raf.seek(s * slotSize());
+        if (raf.read() != LIVE) return false;
+        raf.readFully(m, off, recordSize);
+        return true;
+    }
+
+    private void writeSlot(long s, byte[] m, int off, byte flag) throws IOException {
+        raf.seek(s * slotSize());
+        raf.write(flag);
+        raf.write(m, off, recordSize);
+    }
+
+    private Key keyOf(byte[] m, int off, int k) {
+        return new Key(Arrays.copyOfRange(m, off + keys[k][0], off + keys[k][0] + keys[k][1]));
+    }
+
+    private void buildIndex() throws IOException {
+        index = new ArrayList<>();
+        for (int k = 0; k < keys.length; k++) index.add(new TreeMap<>());
+        byte[] rec = new byte[recordSize];
+        long n = slotCount();
+        for (long s = 0; s < n; s++) {
+            if (readSlot(s, rec, 0)) addToIndex(s, rec, 0);
+        }
+    }
+
+    private void addToIndex(long s, byte[] m, int off) {
+        for (int k = 0; k < keys.length; k++) {
+            index.get(k).computeIfAbsent(keyOf(m, off, k), x -> new ArrayList<>()).add(s);
+        }
+    }
+
+    private void removeFromIndex(long s, byte[] m, int off) {
+        for (int k = 0; k < keys.length; k++) {
+            Key key = keyOf(m, off, k);
+            List<Long> slots = index.get(k).get(key);
+            if (slots == null) continue;
+            slots.remove(Long.valueOf(s));
+            if (slots.isEmpty()) index.get(k).remove(key);
+        }
+    }
+
+    private static final class Key implements Comparable<Key> {
+        final byte[] b;
+
+        Key(byte[] b) { this.b = b; }
+
+        @Override public int compareTo(Key o) { return Arrays.compareUnsigned(b, o.b); }
+        @Override public boolean equals(Object o) { return o instanceof Key && Arrays.equals(b, ((Key) o).b); }
+        @Override public int hashCode() { return Arrays.hashCode(b); }
     }
 
     public static String statusStr(int status) {
