@@ -45,12 +45,47 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 - **REPLACE:** `REPLACE … BY … .`, `REPLACE OFF`, and the COBOL 2002 `REPLACE ALSO` / `REPLACE LAST OFF` stack. Runs after COPY, so it reaches into copybooks, and uses the same operand matching as `COPY REPLACING`.
 - **References:** `A OF B` qualification, subscripts with expressions, reference modification `X(start:len)`.
 
+## Using COBOL from Clojure and Java
+
+`jobol.repl` compiles and runs programs in the REPL. `DISPLAY` writes to `*out*`, `ACCEPT` reads `*in*`, and compiler warnings go to `*err*`:
+
+```clojure
+(require '[jobol.repl :as cob])
+
+(cob/cobol "examples/hello.cbl")                       ; compile + run; returns the program
+(with-in-str "Grace\n20\n" (cob/cobol "examples/greet.cbl"))
+(cob/cobol "prog.cbl" {:copy-paths ["copylib"]})
+
+(def p (cob/load-program "examples/control.cbl"))      ; compile + load without running
+(cob/run p {:customer {:name "ADA" :balance 12.5M}})   ; MOVE values in, then run
+(cob/fields p)
+;; => {:total 550M, :customer {:name "ADA", :balance 12.50M},
+;;     :table-area {:item-entry [{:item-name "ITEM-C", :item-qty 10M} ...]} ...}
+(cob/fields p {:raw true})                             ; keep trailing spaces
+(cob/reset p)                                          ; back to the initial VALUEs
+```
+
+- **Names:** COBOL names become kebab-case keywords (`CUST-ID` ↔ `:cust-id`). Groups are maps, `OCCURS` items are vectors, `FILLER` is left out.
+- **Values:** numeric items are `BigDecimal`s with their PIC scale; everything else is a string, with trailing spaces trimmed by default. Setting a field goes through `MOVE` rules, so truncation, padding, sign and editing behave as in COBOL.
+- **State:** a loaded program keeps its storage between runs, like a COBOL subprogram, until `reset`.
+- **Errors:** compile and runtime errors are `ex-info` with `{:origin {:file .. :line ..}}`; `STOP RUN` returns to the caller and never exits the JVM.
+
+Every compiled class describes its own storage (a `FIELDS` constant plus a `reset()` method), so plain Java gets the same API through `jobol.rt.Program`, with COBOL names as string keys:
+
+```java
+Program p = Program.of(Class.forName("CONTROL_FLOW"));
+p.run(Map.of("CUSTOMER", Map.of("NAME", "ADA", "BALANCE", new BigDecimal("12.50"))));
+Map<String, Object> fields = p.fields();
+```
+
+Output goes to `System.out` unless a `jobol.rt.Console` is installed with `Rt.setConsole` (per thread, inherited by threads it starts).
+
 ## Next steps (roughly by value)
 
 1. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
 2. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
 3. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.
-4. **CALL / LINKAGE SECTION**: one class per program, `USING` passes `(byte[], offset)` views.
+4. **CALL / LINKAGE SECTION**: one class per program, `USING` passes `(byte[], offset)` views; `RETURN-CODE`. The `FIELDS` table already gives the shape of each parameter.
 5. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `run()` when it nears the 64 KB method limit.
 6. **Files, remaining:** `READ PREVIOUS`, `START` with partial keys and `<`/`<=`, `REWRITE` of line-sequential files, file locking, a compact on-disk index (today the index is rebuilt on every OPEN), sort spill to disk for large SORTs.
 7. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).

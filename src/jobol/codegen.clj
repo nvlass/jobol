@@ -861,6 +861,18 @@
                     :key-ids (mapv :id keys) :key-specs (vec (mapcat :spec keys))}])))
           selects)))
 
+(defn- fields-descriptor
+  "The FIELDS constant read by jobol.rt.Program: one tab-separated line per data item in tree order:
+  depth, name, offset, size, kind (g/n/x/e), scale, signed, occurs, edit mask."
+  [{:keys [nodes]}]
+  (letfn [(lines [id depth]
+            (let [n (nodes id)]
+              (cons (str/join "\t" [depth (or (:name n) "") (:offset n) (:size n)
+                                    ({:group "g" :numeric "n" :alnum "x" :edited "e"} (:kind n))
+                                    (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:mask n) "")])
+                    (mapcat #(lines % (inc depth)) (:children n)))))]
+    (str/join "\n" (mapcat #(lines % 0) (:children (nodes 0))))))
+
 (defn class-name [program-id]
   (let [s (str/replace program-id #"[^A-Za-z0-9_$]" "_")]
     (if (re-matches #"[0-9].*" s) (str "_" s) s)))
@@ -877,6 +889,7 @@
     (.visit cw Opcodes/V17 (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_FINAL Opcodes/ACC_SUPER) cls nil "java/lang/Object" nil)
     (when source-file (.visitSource cw source-file nil))
     (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "WS" "[B" nil nil))
+    (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC Opcodes/ACC_FINAL) "FIELDS" STR nil nil))
     (doseq [f (vals files)]
       (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field f) (str "L" FILE ";") nil nil)))
     (doseq [sf (vals sorts)]
@@ -885,9 +898,8 @@
     (let [m (.visitMethod cw Opcodes/ACC_STATIC "<clinit>" "()V" nil nil)
           ctx {:mv m :cls cls}]
       (.visitCode m)
-      (ldc-long-string ctx (latin1 (data/initial-image d)))
-      (rt ctx "image" (str "(" STR ")[B"))
-      (.visitFieldInsn m Opcodes/PUTSTATIC cls "WS" "[B")
+      (ldc-long-string ctx (fields-descriptor d))
+      (.visitFieldInsn m Opcodes/PUTSTATIC cls "FIELDS" STR)
       (doseq [f (vals files)]
         (.visitTypeInsn m Opcodes/NEW FILE)
         (insn ctx Opcodes/DUP)
@@ -906,6 +918,20 @@
         (push-int ctx (:size (:area sf)))
         (.visitMethodInsn m Opcodes/INVOKESPECIAL SORT "<init>" (str "(" STR "I)V") false)
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field sf) (str "L" SORT ";")))
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "reset" "()V" false)
+      (insn ctx Opcodes/RETURN)
+      (.visitMaxs m 0 0)
+      (.visitEnd m))
+
+    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "reset" "()V" nil nil)
+          ctx {:mv m :cls cls :files files}]
+      (.visitCode m)
+      (doseq [f (vals files)]
+        (push-file ctx f)
+        (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "closeQuietly" "()V" false))
+      (ldc-long-string ctx (latin1 (data/initial-image d)))
+      (rt ctx "image" (str "(" STR ")[B"))
+      (.visitFieldInsn m Opcodes/PUTSTATIC cls "WS" "[B")
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))

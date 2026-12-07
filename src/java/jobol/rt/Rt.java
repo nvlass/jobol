@@ -19,6 +19,42 @@ public final class Rt {
     private static InputStream stdinSrc;
     private static BufferedReader stdin;
 
+    private static final Console SYSTEM_CONSOLE = new Console() {
+        public void display(String s, boolean newline) {
+            if (newline) System.out.println(s);
+            else { System.out.print(s); System.out.flush(); }
+        }
+
+        public String accept() {
+            try {
+                synchronized (Rt.class) {
+                    if (stdin == null || stdinSrc != System.in) {
+                        stdinSrc = System.in;
+                        stdin = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.ISO_8859_1));
+                    }
+                    String line = stdin.readLine();
+                    return line == null ? "" : line;
+                }
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
+    };
+
+    private static final InheritableThreadLocal<Console> CONSOLE = new InheritableThreadLocal<>();
+
+    // Installs c for this thread (null restores the default) and returns the previous one.
+    public static Console setConsole(Console c) {
+        Console prev = CONSOLE.get();
+        CONSOLE.set(c);
+        return prev;
+    }
+
+    private static Console console() {
+        Console c = CONSOLE.get();
+        return c == null ? SYSTEM_CONSOLE : c;
+    }
+
     public static byte[] image(String s) {
         return s.getBytes(StandardCharsets.ISO_8859_1);
     }
@@ -295,21 +331,11 @@ public final class Rt {
     }
 
     public static void display(String s, boolean newline) {
-        if (newline) System.out.println(s);
-        else { System.out.print(s); System.out.flush(); }
+        console().display(s, newline);
     }
 
     public static String accept() {
-        try {
-            if (stdin == null || stdinSrc != System.in) {
-                stdinSrc = System.in;
-                stdin = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.ISO_8859_1));
-            }
-            String line = stdin.readLine();
-            return line == null ? "" : line;
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
+        return console().accept();
     }
 
     private static String pad(String digits, int len) {

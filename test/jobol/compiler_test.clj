@@ -3,22 +3,16 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [jobol.compiler :as c]
-            [jobol.preprocess :refer [preprocess preprocess-source]])
-  (:import [java.io ByteArrayInputStream ByteArrayOutputStream PrintStream]
-           [jobol.rt Rt]))
+            [jobol.preprocess :refer [preprocess preprocess-source]]
+            [jobol.repl :as cob])
+  (:import [jobol.rt Program Rt]))
 
 (defn- run-capturing [compiled ^String stdin]
-  (let [out (ByteArrayOutputStream.)
-        old-out System/out
-        old-in System/in]
-    (System/setOut (PrintStream. out true "ISO-8859-1"))
-    (System/setIn (ByteArrayInputStream. (.getBytes stdin "ISO-8859-1")))
-    (try
-      (c/run-compiled compiled)
-      (finally
-        (System/setOut old-out)
-        (System/setIn old-in)))
-    (.toString out "ISO-8859-1")))
+  (with-out-str
+    (with-in-str stdin
+      (let [prev (Rt/setConsole (#'cob/console *out* *in*))]
+        (try (c/run-compiled compiled)
+             (finally (Rt/setConsole prev)))))))
 
 (defn- run-src [src]
   (run-capturing (c/compile-source src) ""))
@@ -378,3 +372,64 @@
                             "    DISPLAY \"\"."])]
     (is (= "-03B +00D +05A +05C \n+00D +05C -03B +05A \n" (run-src src))
         "signed numeric keys, stable for equal keys, keys chosen per SORT statement")))
+
+(def ^:private interop-src
+  (str/join "\n" [">>SOURCE FORMAT FREE"
+                   "IDENTIFICATION DIVISION." "PROGRAM-ID. INTEROP."
+                   "DATA DIVISION." "WORKING-STORAGE SECTION."
+                   "01 RATE PIC 9V999 VALUE 0.05."
+                   "01 RUNS PIC 99 VALUE 0."
+                   "01 ACCOUNT."
+                   "   05 OWNER PIC X(8)."
+                   "   05 BALANCE PIC S9(5)V99."
+                   "   05 FILLER PIC X(3) VALUE \"---\"."
+                   "01 HISTORY."
+                   "   05 ENTRY OCCURS 3."
+                   "      10 AMOUNT PIC 9(3)."
+                   "01 NAME PIC X(5)."
+                   "PROCEDURE DIVISION."
+                   "    ADD 1 TO RUNS"
+                   "    COMPUTE BALANCE ROUNDED = BALANCE * (1 + RATE)"
+                   "    DISPLAY OWNER \" \" BALANCE"
+                   "    ACCEPT NAME"
+                   "    STOP RUN."]))
+
+(deftest repl-interop
+  (let [p (cob/load-source interop-src)]
+    (testing "DISPLAY and ACCEPT follow *out* and *in*"
+      (is (= "ada      +00105.00\n"
+             (with-in-str "GRACE\n" (with-out-str (cob/run p {:account {:owner "ada" :balance 100}}))))))
+    (testing "fields come back as nested data; text is trimmed unless :raw; FILLER is left out"
+      (is (= {:rate 0.050M :runs 1M :account {:owner "ada" :balance 105.00M}
+              :history {:entry [{:amount 0M} {:amount 0M} {:amount 0M}]} :name "GRACE"}
+             (cob/fields p)))
+      (is (= "ada     " (get-in (cob/fields p {:raw true}) [:account :owner]))))
+    (testing "storage persists between runs until reset"
+      (with-out-str (with-in-str "" (cob/run p)))
+      (is (= [2M 110.25M] ((juxt :runs (comp :balance :account)) (cob/fields p))))
+      (cob/reset p)
+      (is (= [0M 0.00M] ((juxt :runs (comp :balance :account)) (cob/fields p)))))
+    (testing "setting fields uses MOVE rules: truncation, scale, tables"
+      (cob/set-fields! p {:name "TOOLONGNAME" :rate 1.23456 :history {:entry [{:amount 7} {:amount 1234}]}})
+      (is (= ["TOOLO" 1.234M [7M 234M 0M]]
+             ((juxt :name :rate #(mapv :amount (:entry (:history %)))) (cob/fields p)))))
+    (testing "unknown fields and bad values are rejected"
+      (is (thrown-with-msg? IllegalArgumentException #"No field NOPE in ACCOUNT"
+                            (cob/set-fields! p {:account {:nope 1}})))
+      (is (thrown-with-msg? IllegalArgumentException #"needs a list"
+                            (cob/set-fields! p {:history {:entry 1}})))))
+  (testing "runtime errors carry the COBOL source line"
+    (let [e (try (cob/cobol-source (program ["01 T PIC 9 OCCURS 3." "01 I PIC 9 VALUE 5."]
+                                            "    DISPLAY T(I).")
+                                   {:file "boom.cbl"})
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"subscript 5 out of range" (ex-message e)))
+      (is (= {:file "boom.cbl" :line 8} (:origin (ex-data e))))))
+  (testing "the Java API works on a plain class"
+    (let [p (Program/of (c/load-class (c/compile-source interop-src)))]
+      (with-out-str
+        (with-in-str ""
+          (let [prev (Rt/setConsole (#'cob/console *out* *in*))]
+            (try (.run p {"ACCOUNT" {"OWNER" "JAVA" "BALANCE" 200}})
+                 (finally (Rt/setConsole prev))))))
+      (is (= 210.00M (get-in (into {} (.fields p)) ["ACCOUNT" "BALANCE"]))))))

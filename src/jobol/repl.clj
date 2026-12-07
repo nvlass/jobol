@@ -1,0 +1,94 @@
+(ns jobol.repl
+  "Compile and run COBOL from a Clojure REPL. DISPLAY goes to *out*, ACCEPT reads *in*, warnings go
+  to *err*. Field names become kebab-case keywords: CUST-ID <-> :cust-id."
+  (:require [clojure.string :as str]
+            [clojure.walk :as walk]
+            [jobol.compiler :as c])
+  (:import (jobol.rt Console Program Rt)))
+
+(defn- print-warnings [warnings]
+  (binding [*out* *err*]
+    (doseq [{:keys [file line message]} warnings]
+      (println (str (or file "<source>") ":" line ": warning: " message)))))
+
+(defn- console [^java.io.Writer out in]
+  (reify Console
+    (display [_ s newline]
+      (.write out ^String s)
+      (when newline (.write out "\n"))
+      (.flush out))
+    (accept [_]
+      (or (binding [*in* in] (read-line)) ""))))
+
+(defn- runtime-error [^Program p ^Throwable e]
+  (let [cls (.getName (.programClass p))
+        frame ^StackTraceElement (first (filter #(= cls (.getClassName ^StackTraceElement %)) (.getStackTrace e)))]
+    (ex-info (str "Runtime error: " (.getMessage e))
+             (cond-> {:type :runtime :program cls}
+               frame (assoc :origin {:file (.getFileName frame) :line (.getLineNumber frame)}))
+             e)))
+
+(defn- with-console [^Program p f]
+  (let [prev (Rt/setConsole (console *out* *in*))]
+    (try (f)
+         (catch RuntimeException e
+           (throw (if (instance? clojure.lang.ExceptionInfo e) e (runtime-error p e))))
+         (finally (Rt/setConsole prev)))))
+
+(defn- ->cobol-names [m]
+  (walk/postwalk #(if (keyword? %) (str/upper-case (name %)) %) m))
+
+(defn- ->clj [x]
+  (cond
+    (instance? java.util.Map x) (into {} (for [[k v] x] [(keyword (str/lower-case k)) (->clj v)]))
+    (instance? java.util.List x) (mapv ->clj x)
+    :else x))
+
+(defn- compiled->program [{:keys [warnings] :as compiled}]
+  (print-warnings warnings)
+  (Program/of (c/load-class compiled)))
+
+(defn load-program
+  "Compiles a COBOL file and loads it without running it. opts: :copy-paths."
+  (^Program [path] (load-program path {}))
+  (^Program [path opts] (compiled->program (c/compile-file path opts))))
+
+(defn load-source
+  "Like load-program, for COBOL source text."
+  (^Program [src] (load-source src {}))
+  (^Program [src opts] (compiled->program (c/compile-source src opts))))
+
+(defn set-fields!
+  "Moves values into fields by name, with COBOL MOVE rules. Nested maps address group members,
+  vectors fill OCCURS tables from the first occurrence."
+  [^Program p values]
+  (.set p (->cobol-names values))
+  p)
+
+(defn run
+  "Runs a loaded program, optionally setting fields first. Storage persists between runs."
+  (^Program [^Program p] (with-console p #(.run p)) p)
+  (^Program [^Program p values] (set-fields! p values) (run p)))
+
+(defn reset
+  "Restores every field to its initial VALUE and closes any files the program left open."
+  ^Program [^Program p]
+  (.reset p)
+  p)
+
+(defn fields
+  "The program's storage as nested data. Numbers are BigDecimals; text has trailing spaces trimmed
+  unless {:raw true}."
+  ([^Program p] (fields p {}))
+  ([^Program p {:keys [raw]}] (->clj (.fields p (boolean raw)))))
+
+(defn cobol
+  "Compiles and runs a COBOL file; returns the program for inspecting fields or running again.
+  opts: :copy-paths, :set (field values to move in before the run)."
+  ([path] (cobol path {}))
+  ([path opts] (run (load-program path opts) (:set opts {}))))
+
+(defn cobol-source
+  "Like cobol, for COBOL source text."
+  ([src] (cobol-source src {}))
+  ([src opts] (run (load-source src opts) (:set opts {}))))
