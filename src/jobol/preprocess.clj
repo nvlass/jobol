@@ -222,8 +222,56 @@
             (recur (:end stmt) (:end stmt))))))
     (persistent! out)))
 
+;; ---------------------------------------------------------------- REPLACE
+
+(def ^:private replace-re (re-pattern (str "(?s)(" literal-re ")|(?<![A-Z0-9-])REPLACE(?![A-Z0-9-])")))
+
+(defn- expect-period [s pos origin]
+  (let [[t end] (next-token s pos origin)]
+    (when (not= "." t) (fail origin (str "Expected a period to end REPLACE, got " t)))
+    end))
+
+(defn- parse-replace
+  "Parses a REPLACE statement starting right after the REPLACE keyword."
+  [s pos origin]
+  (let [[t p] (next-token s pos origin)
+        operands (fn [from]
+                   (let [[reps end] (parse-replacing s from origin)]
+                     (when (empty? reps) (fail origin "REPLACE needs at least one 'x BY y' pair"))
+                     [reps end]))]
+    (case t
+      "OFF" {:action :off :end (expect-period s p origin)}
+      "LAST" (let [[t2 p2] (next-token s p origin)]
+               (when (not= "OFF" t2) (fail origin "Expected REPLACE LAST OFF"))
+               {:action :pop :end (expect-period s p2 origin)})
+      "ALSO" (let [[reps end] (operands p)] {:action :push :reps reps :end end})
+      (let [[reps end] (operands pos)] {:action :set :reps reps :end end}))))
+
+(defn- apply-replace-statements
+  "Second pass over COPY-expanded text: REPLACE statements are blanked out (keeping newlines) and the
+  active replacements, innermost REPLACE ALSO first, apply to the text that follows them."
+  [^String text origins]
+  (let [starts (line-starts text)
+        m (re-matcher replace-re text)
+        sb (StringBuilder.)
+        replaced (fn [a b stack] (reduce apply-replacing (subs text a b) (rseq stack)))]
+    (loop [cursor 0, pos 0, stack []]
+      (if-not (.find m (int pos))
+        (str (.append sb (replaced cursor (count text) stack)))
+        (if (.group m 1)
+          (recur cursor (.end m) stack)
+          (let [origin (get origins (line-at starts (.start m)))
+                {:keys [action reps end]} (parse-replace text (.end m) origin)]
+            (.append sb (replaced cursor (.start m) stack))
+            (.append sb (str/replace (subs text (.start m) end) #"[^\n]" " "))
+            (recur end end (case action
+                             :off []
+                             :pop (if (seq stack) (pop stack) [])
+                             :push (conj stack reps)
+                             :set [reps]))))))))
+
 (defn preprocess-source
-  "Normalizes source and expands COPY. Returns {:text .. :origins [{:file :line :main-line} ...]
+  "Normalizes source, expands COPY, then applies REPLACE. Returns {:text .. :origins [{:file :line :main-line} ...]
   :warnings [{:file :line :message} ...]}, one origin per line of :text.
   opts: :file (path of the source, for COPY lookup), :copy-paths."
   ([src] (preprocess-source src {}))
@@ -239,12 +287,17 @@
                        {:dirs (concat copy-paths env-dirs) :warnings warnings}
                        (if file [(.getCanonicalPath (io/file file))] []))
                (catch clojure.lang.ExceptionInfo e
-                 (throw (ex-info (ex-message e) (assoc (ex-data e) :warnings @warnings) e))))]
-     {:text (str/join "\n" (map first out))
-      :origins (mapv (comp #(dissoc % :dir) second) out)
+                 (throw (ex-info (ex-message e) (assoc (ex-data e) :warnings @warnings) e))))
+         origins (mapv (comp #(dissoc % :dir) second) out)
+         text (try
+                (apply-replace-statements (str/join "\n" (map first out)) origins)
+                (catch clojure.lang.ExceptionInfo e
+                  (throw (ex-info (ex-message e) (assoc (ex-data e) :warnings @warnings) e))))]
+     {:text text
+      :origins origins
       :warnings @warnings})))
 
 (defn preprocess
-  "Returns the normalized, COPY-expanded source text."
+  "Returns the normalized source text, after COPY and REPLACE."
   [src]
   (:text (preprocess-source src)))

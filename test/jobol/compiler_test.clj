@@ -239,3 +239,44 @@
           :let [path (str f)]
           :when (str/ends-with? path ".cbl")]
     (is (empty? (:warnings (c/compile-file path))) path)))
+
+(deftest replace-statement
+  (testing "applies only to the text after it, until REPLACE OFF"
+    (is (= "ONE\nTWO\nONE\n"
+           (run-src (program ["01 A PIC X(3) VALUE \"ONE\"." "01 B PIC X(3) VALUE \"TWO\"."]
+                             "    DISPLAY A"
+                             "    REPLACE ==A== BY ==B==."
+                             "    DISPLAY A"
+                             "    REPLACE OFF."
+                             "    DISPLAY A.")))))
+  (testing "a new REPLACE cancels the previous one; ALSO stacks, LAST OFF pops"
+    (is (= "B\nC\nC\nD\n"
+           (run-src (program ["01 A PIC X VALUE \"A\"." "01 B PIC X VALUE \"B\"." "01 C PIC X VALUE \"C\"."
+                              "01 D PIC X VALUE \"D\"."]
+                             "    REPLACE ==A== BY ==B==."
+                             "    DISPLAY A"
+                             "    REPLACE ==A== BY ==C==."
+                             "    DISPLAY A"
+                             "    REPLACE ALSO ==SHOW== BY ==DISPLAY==."
+                             "    SHOW A"
+                             "    REPLACE LAST OFF."
+                             "    REPLACE ==A== BY ==D==."
+                             "    DISPLAY A.")))))
+  (testing "applies to copybook text, after COPY REPLACING"
+    (is (= "42\n"
+           (run-with-books {"num.cpy" "       01 :P:-N PIC 99 VALUE :V:.\n"}
+                           ["REPLACE ==:V:== BY ==42==."
+                            "COPY NUM REPLACING ==:P:== BY ==X==."]
+                           "    DISPLAY X-N."))))
+  (testing "line numbers are unchanged by REPLACE"
+    (let [e (try (c/compile-source (program ["01 X PIC 9."]
+                                            "    REPLACE ==X== BY ==Y==."
+                                            "    DISPLAY"
+                                            "      X."))
+                 nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"Undefined data item Y" (ex-message e)))
+      (is (= 8 (:line (:origin (ex-data e)))))))
+  (testing "malformed REPLACE is reported"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"REPLACE needs at least one"
+                          (c/compile-source (program [] "    REPLACE ."))))))

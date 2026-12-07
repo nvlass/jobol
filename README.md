@@ -27,7 +27,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 
 | Piece | File | Notes |
 |---|---|---|
-| Preprocessor | `src/jobol/preprocess.clj` | Fixed format (cols 1–6 / 7 / 8–72), `*`/`/`/`D` lines, `-` continuation of literals, free format via `>>SOURCE FORMAT FREE` or auto-detect, `*>` comments. Uppercases outside literals. Expands `COPY` and produces a **source map**: each output line knows its file and line, and the line of the `COPY` in the main program. Errors report `copybook.cpy:LINE`; the class file's line table (one file only) points at the `COPY` line. Warns about code past column 72 (unless the file is card-style, with sequence numbers, where 73–80 is the identification area), anything past column 80, and literals left open at column 72 without a continuation line. Warnings are printed even when compilation then fails. |
+| Preprocessor | `src/jobol/preprocess.clj` | Fixed format (cols 1–6 / 7 / 8–72), `*`/`/`/`D` lines, `-` continuation of literals, free format via `>>SOURCE FORMAT FREE` or auto-detect, `*>` comments. Uppercases outside literals. Expands `COPY`, then applies `REPLACE` in a second pass (blanking the statement, keeping line counts), and produces a **source map**: each output line knows its file and line, and the line of the `COPY` in the main program. Errors report `copybook.cpy:LINE`; the class file's line table (one file only) points at the `COPY` line. Warns about code past column 72 (unless the file is card-style, with sequence numbers, where 73–80 is the identification area), anything past column 80, and literals left open at column 72 without a continuation line. Warnings are printed even when compilation then fails. |
 | Grammar | `resources/jobol/cobol.ebnf` | Plain EBNF. Every quoted keyword `'MOVE'` is rewritten into a word-boundary regex, and the set of all keywords becomes the reserved-word exclusion for `WORD`. This avoids a separate lexer, which is what makes instaparse usable for COBOL. |
 | AST | `src/jobol/ast.clj` | All arithmetic verbs (ADD/SUBTRACT/MULTIPLY/DIVIDE … GIVING … REMAINDER) are reduced to `:compute` assignments. Statements carry `:line`. |
 | Storage | `src/jobol/data.clj` | Working-storage is one `byte[]` per program. Numeric DISPLAY items are zoned decimal with ASCII overpunch sign, so group moves, REDEFINES and OCCURS behave the COBOL way. The initial image (with VALUEs) is computed at compile time *using the runtime itself* and embedded as a string constant. |
@@ -41,18 +41,18 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 - **Verbs:** `DISPLAY [WITH NO ADVANCING]`, `ACCEPT`, `MOVE`, `INITIALIZE`, `SET … TO TRUE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` (all forms, `GIVING`, `REMAINDER`, `ROUNDED`), `COMPUTE` (with `**`), `IF/ELSE/END-IF` (or period-terminated), `EVALUATE` (subject or `TRUE`, `THRU`, stacked `WHEN`, `OTHER`), `PERFORM` (out-of-line / inline, `THRU`, `TIMES`, `UNTIL`, `VARYING`, `WITH TEST AFTER`), `GO TO`, `EXIT [PERFORM|PARAGRAPH|PROGRAM]`, `CONTINUE`, `STOP RUN`, `GOBACK`.
 - **Files:** `SELECT [OPTIONAL] … ASSIGN TO` literal / data-name / external name (`DD_name`, `dd_name` or `name` env var), `ORGANIZATION [LINE|RECORD] SEQUENTIAL`, `FILE STATUS`; `FD` with multiple records; `OPEN INPUT/OUTPUT/EXTEND`, `READ [INTO] [AT END] [NOT AT END]`, `WRITE [FROM] [BEFORE|AFTER ADVANCING n LINES|PAGE]`, `CLOSE`.
 - **COPY:** `COPY name|"file" [OF|IN library] [SUPPRESS] [REPLACING …]`, with `==pseudo text==`, words and literals, `LEADING`/`TRAILING`. Matches are whole words, except for operands such as `:TAG:` that start or end with a separator, which also match inside words (`:TAG:-NAME`). Nested COPY works and recursion is detected. Copybooks are searched in the including file's directory, then `-I` dirs, then `COBCPY`, with extensions none, `.cpy`, `.cbl`, `.cob` (either case). Each copybook's format is detected separately.
+- **REPLACE:** `REPLACE … BY … .`, `REPLACE OFF`, and the COBOL 2002 `REPLACE ALSO` / `REPLACE LAST OFF` stack. Runs after COPY, so it reaches into copybooks, and uses the same operand matching as `COPY REPLACING`.
 - **References:** `A OF B` qualification, subscripts with expressions, reference modification `X(start:len)`.
 
 ## Next steps (roughly by value)
 
 1. **More files:** `OPEN I-O` + `REWRITE`, `RELATIVE` and `INDEXED` organisation (`START`, `READ KEY`, `INVALID KEY`), `SORT`/`MERGE`, `DECLARATIVES`.
-2. **`REPLACE` statement.**
-3. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
-4. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
-5. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.
-6. **CALL / LINKAGE SECTION**: one class per program, `USING` passes `(byte[], offset)` views.
-7. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `run()` when it nears the 64 KB method limit.
-8. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
+2. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
+3. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
+4. **Binary/packed usage** (`COMP`, `COMP-3`) as real byte layouts. They matter for files and `REDEFINES`.
+5. **CALL / LINKAGE SECTION**: one class per program, `USING` passes `(byte[], offset)` views.
+6. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `run()` when it nears the 64 KB method limit.
+7. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
 
 ## License
 
