@@ -1,0 +1,84 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. SALES-REPORT.
+      * Line-sequential input and output, FILE STATUS, AT END,
+      * WRITE FROM / AFTER ADVANCING, READ INTO, OPTIONAL files.
+       ENVIRONMENT DIVISION.
+       CONFIGURATION SECTION.
+       SOURCE-COMPUTER. JVM.
+       INPUT-OUTPUT SECTION.
+       FILE-CONTROL.
+           SELECT SALES-FILE ASSIGN TO "examples/data/sales.txt"
+               ORGANIZATION IS LINE SEQUENTIAL
+               FILE STATUS IS SALES-STATUS.
+           SELECT REPORT-FILE ASSIGN TO REPORT-PATH
+               ORGANIZATION IS LINE SEQUENTIAL.
+           SELECT OPTIONAL MISSING-FILE ASSIGN TO "no/such/file.dat"
+               FILE STATUS IS MISSING-STATUS.
+       DATA DIVISION.
+       FILE SECTION.
+       FD SALES-FILE
+           RECORD CONTAINS 17 CHARACTERS
+           LABEL RECORDS ARE STANDARD.
+       01 SALES-REC.
+          05 SR-REGION     PIC X(10).
+          05 SR-AMOUNT     PIC 9(5)V99.
+       FD REPORT-FILE.
+       01 REPORT-LINE      PIC X(40).
+       FD MISSING-FILE.
+       01 MISSING-REC      PIC X(10).
+       WORKING-STORAGE SECTION.
+       01 REPORT-PATH      PIC X(40) VALUE "target/sales-report.txt".
+       01 SALES-STATUS     PIC XX.
+       01 MISSING-STATUS   PIC XX.
+       01 EOF-FLAG         PIC X VALUE "N".
+          88 END-OF-FILE   VALUE "Y".
+       01 REC-COUNT        PIC 9(3) VALUE 0.
+       01 GRAND-TOTAL      PIC 9(7)V99 VALUE 0.
+       01 DETAIL-LINE.
+          05 DL-REGION     PIC X(10).
+          05 FILLER        PIC X(4) VALUE SPACES.
+          05 DL-AMOUNT     PIC $$$,$$9.99.
+       01 TOTAL-LINE.
+          05 FILLER        PIC X(14) VALUE "TOTAL".
+          05 TL-AMOUNT     PIC $$$,$$9.99.
+       01 ECHO-LINE        PIC X(24).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           OPEN INPUT SALES-FILE OUTPUT REPORT-FILE
+           DISPLAY "OPEN STATUS: " SALES-STATUS
+           WRITE REPORT-LINE FROM "REGION            AMOUNT"
+           PERFORM UNTIL END-OF-FILE
+               READ SALES-FILE
+                   AT END SET END-OF-FILE TO TRUE
+                   NOT AT END PERFORM WRITE-DETAIL
+               END-READ
+           END-PERFORM
+           DISPLAY "LAST STATUS: " SALES-STATUS
+           MOVE GRAND-TOTAL TO TL-AMOUNT
+           WRITE REPORT-LINE FROM TOTAL-LINE AFTER ADVANCING 2 LINES
+           CLOSE SALES-FILE REPORT-FILE
+           DISPLAY "RECORDS:     " REC-COUNT
+
+           OPEN INPUT REPORT-FILE
+           MOVE "N" TO EOF-FLAG
+           PERFORM UNTIL END-OF-FILE
+               READ REPORT-FILE INTO ECHO-LINE
+                   AT END SET END-OF-FILE TO TRUE
+                   NOT AT END DISPLAY "| " ECHO-LINE " |"
+               END-READ
+           END-PERFORM
+           CLOSE REPORT-FILE
+
+           OPEN INPUT MISSING-FILE
+           DISPLAY "OPTIONAL:    " MISSING-STATUS
+           READ MISSING-FILE
+               AT END DISPLAY "OPTIONAL FILE READS AS EMPTY"
+           END-READ
+           CLOSE MISSING-FILE
+           STOP RUN.
+       WRITE-DETAIL.
+           ADD 1 TO REC-COUNT
+           ADD SR-AMOUNT TO GRAND-TOTAL
+           MOVE SR-REGION TO DL-REGION
+           MOVE SR-AMOUNT TO DL-AMOUNT
+           WRITE REPORT-LINE FROM DETAIL-LINE.

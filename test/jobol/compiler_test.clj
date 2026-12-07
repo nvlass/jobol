@@ -119,3 +119,51 @@
                (catch clojure.lang.ExceptionInfo e e))]
     (is (= 8 (:line (ex-data e))))
     (is (re-find #"Undefined data item NOPE" (ex-message e)))))
+
+(defn- file-program
+  "Free-format program (temp paths exceed column 72) with one file F, record R PIC X(5)."
+  [path select-extra data & proc]
+  (str/join "\n" (concat [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                                        "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION." "FILE-CONTROL."
+                                        (str "    SELECT F ASSIGN TO \"" path "\" " select-extra ".")
+                                        "DATA DIVISION." "FILE SECTION." "FD F." "01 R PIC X(5)."
+                                        "WORKING-STORAGE SECTION."]
+                                       data
+                                       ["PROCEDURE DIVISION."]
+                                       proc)))
+
+(defn- temp-path [suffix]
+  (str (doto (java.io.File/createTempFile "jobol" suffix) (.delete))))
+
+(deftest record-sequential-round-trip
+  (let [path (temp-path ".dat")]
+    (is (= "AB   |CDEFG|\n"
+           (run-src (file-program path "" ["01 A PIC X(5)." "01 B PIC X(5)."]
+                                  "    OPEN OUTPUT F"
+                                  "    WRITE R FROM \"AB\""
+                                  "    CLOSE F"
+                                  "    OPEN EXTEND F"
+                                  "    WRITE R FROM \"CDEFGH\""
+                                  "    CLOSE F"
+                                  "    OPEN INPUT F"
+                                  "    READ F INTO A READ F INTO B"
+                                  "    DISPLAY A \"|\" B \"|\""
+                                  "    CLOSE F."))))
+    (is (= "AB   CDEFG" (slurp path)) "fixed-length records, no separators")))
+
+(deftest file-status-vs-abort
+  (let [missing (temp-path ".nope")]
+    (testing "with FILE STATUS the program sees the code and carries on"
+      (is (= "35\n"
+             (run-src (file-program missing "FILE STATUS IS FS" ["01 FS PIC XX."]
+                                    "    OPEN INPUT F DISPLAY FS.")))))
+    (testing "without FILE STATUS a failing OPEN aborts the run"
+      (is (= "COBOL: OPEN F failed with file status 35"
+             (try (run-src (file-program missing "" [] "    OPEN INPUT F."))
+                  (catch java.lang.reflect.InvocationTargetException e (.getMessage (.getCause e)))))))
+    (testing "READ past the end without AT END or FILE STATUS aborts too"
+      (let [empty-file (temp-path ".txt")]
+        (spit empty-file "")
+        (is (thrown? java.lang.reflect.InvocationTargetException
+                     (run-src (file-program empty-file "ORGANIZATION LINE SEQUENTIAL" []
+                                            "    OPEN INPUT F READ F."))))))))

@@ -58,7 +58,10 @@
             (if (nil? k)
               (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
               (let [kn (nodes k)
-                    start (if-let [r (:redefines kn)] (sibling-offset nodes done r) cur)
+                    fd-sibling (when (:fd kn) (some #(when (= (:fd kn) (:fd (nodes %))) %) done))
+                    start (cond (:redefines kn) (sibling-offset nodes done (:redefines kn))
+                                fd-sibling (:offset (nodes fd-sibling))
+                                :else cur)
                     nodes (layout nodes k start)
                     end (+ start (* (:size (nodes k)) (or (:occurs kn) 1)))]
                 (recur ks nodes (max cur end) (conj done k))))))
@@ -84,6 +87,10 @@
         named (filter :name (rest nodes))]
     {:nodes nodes
      :size (:size (nodes 0) 0)
+     :fd-areas (into {} (for [[fd recs] (group-by :fd (filter :fd (rest nodes)))]
+                          [fd {:offset (:offset (first recs))
+                               :size (apply max (map :size recs))
+                               :first-record (:id (first recs))}]))
      :by-name (group-by :name (map #(assoc % :path (ancestors-of nodes (:id %))) named))
      :conds (group-by :name (for [n nodes, c (:conds n)]
                               (assoc c :parent (:id n) :path (cons (:name n) (ancestors-of nodes (:id n))))))}))

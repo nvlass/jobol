@@ -10,6 +10,7 @@
 (def ^:private BD "Ljava/math/BigDecimal;")
 (def ^:private STR "Ljava/lang/String;")
 (def ^:private SB "java/lang/StringBuilder")
+(def ^:private FILE "jobol/rt/CobFile")
 
 ;; Locals in run(): 0 = int[] perform stack of (end-proc-id, return-id) pairs, 1 = its pointer.
 (def ^:private first-free-local 2)
@@ -297,9 +298,108 @@
     (jump ctx Opcodes/GOTO (:dispatch ctx))
     (mark ctx skip)))
 
-;; ---------------------------------------------------------------- statements
+;; ---------------------------------------------------------------- files
+
+(defn- find-file [ctx name]
+  (or (get-in ctx [:files name]) (fail ctx (str "Undefined file " name))))
+
+(defn- push-file [ctx file]
+  (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC (:cls ctx) (:field file) (str "L" FILE ";")))
+
+(defn- gen-status
+  "Stack: int status. Stores it into the FILE STATUS item, or aborts on statuses >= threshold when
+  the program declared no FILE STATUS. Returns the local holding the status."
+  [ctx file threshold op]
+  (let [st (new-local ctx :int)]
+    (var-insn ctx Opcodes/ISTORE st)
+    (if-let [sref (:status file)]
+      (let [n (emit-loc ctx sref)]
+        (var-insn ctx Opcodes/ILOAD st)
+        (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "statusStr" (str "(I)" STR) false)
+        (store-str ctx n (field-kind n sref)))
+      (do (var-insn ctx Opcodes/ILOAD st)
+          (push-int ctx threshold)
+          (ldc ctx (:name file))
+          (ldc ctx op)
+          (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "check" (str "(II" STR STR ")V") false)))
+    st))
+
+(defn- emit-path [ctx file]
+  (let [a (:assign (:sel file))]
+    (cond
+      (map? a) (ldc ctx (:v a))
+      (seq (get-in ctx [:data :by-name a])) (emit-str ctx {:t :ref :name a :quals []} :raw)
+      a (do (ldc ctx a)
+            (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "external" (str "(" STR ")" STR) false))
+      :else (fail ctx (str "SELECT " (:name file) " has no ASSIGN")))))
 
 (declare gen-stmts)
+
+(defn- gen-open [ctx {:keys [groups]}]
+  (doseq [{:keys [mode files]} groups, f files]
+    (when (= mode :i-o) (fail ctx "OPEN I-O is not supported yet"))
+    (let [file (find-file ctx f)]
+      (push-file ctx file)
+      (emit-path ctx file)
+      (push-int ctx ({:input 1 :output 2 :extend 3} mode))
+      (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "open" (str "(" STR "I)I") false)
+      (gen-status ctx file 30 "OPEN"))))
+
+(defn- gen-read [ctx {:keys [file into at-end not-at-end]}]
+  (let [file (find-file ctx file)
+        area (:area file)
+        end (Label.)]
+    (push-file ctx file)
+    (push-mem ctx)
+    (push-int ctx (:offset area))
+    (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "read" "([BI)I" false)
+    (let [st (gen-status ctx file (if at-end 30 10) "READ")]
+      (when at-end
+        (let [not-end (Label.)]
+          (var-insn ctx Opcodes/ILOAD st)
+          (push-int ctx 10)
+          (jump ctx Opcodes/IF_ICMPNE not-end)
+          (gen-stmts ctx at-end)
+          (jump ctx Opcodes/GOTO end)
+          (mark ctx not-end)))
+      (var-insn ctx Opcodes/ILOAD st)
+      (push-int ctx 10)
+      (jump ctx Opcodes/IF_ICMPGE end)
+      (when into
+        (gen-move ctx {:t :ref :node (:first-record area) :name (:name file) :quals []} into))
+      (gen-stmts ctx not-at-end)
+      (mark ctx end))))
+
+(defn- gen-write [ctx {:keys [record from advancing lines]}]
+  (let [n (data/resolve-data (:data ctx) record)
+        file (or (some-> (:fd n) (#(find-file ctx %)))
+                 (fail ctx (str "WRITE needs a record name of an FD, got " (:name record))))]
+    (when from (gen-move ctx from record))
+    (push-file ctx file)
+    (emit-loc ctx record)
+    (push-int ctx ({nil 0 :before 1 :after 2} advancing))
+    (cond (nil? advancing) (push-int ctx 0)
+          (= :page lines) (push-int ctx -1)
+          :else (do (emit-num ctx lines) (rt ctx "toInt" (str "(" BD ")I"))))
+    (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "write" "([BIIII)I" false)
+    (gen-status ctx file 30 "WRITE")))
+
+(defn- gen-close [ctx {:keys [files]}]
+  (doseq [f files]
+    (let [file (find-file ctx f)]
+      (push-file ctx file)
+      (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "close" "()I" false)
+      (gen-status ctx file 30 "CLOSE"))))
+
+(defn- gen-return
+  "STOP RUN closes any files still open."
+  [ctx]
+  (doseq [file (vals (:files ctx))]
+    (push-file ctx file)
+    (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "closeQuietly" "()V" false))
+  (insn ctx Opcodes/RETURN))
+
+;; ---------------------------------------------------------------- statements
 
 (defn- gen-loop
   "Emits a PERFORM loop around body-fn, which receives a ctx whose :loop-end is the EXIT PERFORM target."
@@ -401,7 +501,11 @@
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
     :goto (jump ctx Opcodes/GOTO (:start (find-proc ctx (:proc s))))
-    :stop (insn ctx Opcodes/RETURN)
+    :stop (gen-return ctx)
+    :open (gen-open ctx s)
+    :read (gen-read ctx s)
+    :write (gen-write ctx s)
+    :close (gen-close ctx s)
     :exit-perform (jump ctx Opcodes/GOTO (or (:loop-end ctx) (fail ctx "EXIT PERFORM outside an inline PERFORM")))
     :exit-paragraph (jump ctx Opcodes/GOTO (:para-end ctx))
     :noop nil))
@@ -440,12 +544,12 @@
            [(:section (first ps)) {:id (+ (count procs) j) :start (:start (first ps)) :last (:id (last ps))}]))
         (partition-by :section (filter :section procs))))
 
-(defn- gen-run [^ClassWriter cw cls d procedure]
+(defn- gen-run [^ClassWriter cw cls d files procedure]
   (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
         procs (flatten-procs procedure)
         sections (section-table procs)
         section-ends (into {} (map (fn [[_ s]] [(:last s) (:id s)])) sections)
-        ctx {:mv m :cls cls :data d :procs procs :sections sections
+        ctx {:mv m :cls cls :data d :files files :procs procs :sections sections
              :locals (atom []) :rets (atom []) :dispatch (Label.)}
         init (Label.)
         body (Label.)
@@ -462,7 +566,7 @@
         (gen-end-check ctx (:id p))
         (when-let [sid (section-ends (:id p))]
           (gen-end-check ctx sid))))
-    (insn ctx Opcodes/RETURN)
+    (gen-return ctx)
 
     (mark ctx (:dispatch ctx))
     (var-insn ctx Opcodes/ALOAD 0) (var-insn ctx Opcodes/ILOAD 1) (insn ctx Opcodes/ICONST_1) (insn ctx Opcodes/IADD)
@@ -490,6 +594,18 @@
     (.visitMaxs m 0 0)
     (.visitEnd m)))
 
+(defn- file-table [ast d]
+  (let [selects (:files ast)]
+    (doseq [fd (:fds ast) :when (not-any? #(= fd (:name %)) selects)]
+      (throw (ex-info (str "FD " fd " has no SELECT") {:type :semantic-error})))
+    (into {}
+          (map-indexed
+           (fn [i sel]
+             (let [area (or (get-in d [:fd-areas (:name sel)])
+                            (throw (ex-info (str "SELECT " (:name sel) " has no FD with a record") {:type :semantic-error})))]
+               [(:name sel) {:field (str "F$" i) :name (:name sel) :sel sel :area area :status (:status sel)}])))
+          selects)))
+
 (defn class-name [program-id]
   (let [s (str/replace program-id #"[^A-Za-z0-9_$]" "_")]
     (if (re-matches #"[0-9].*" s) (str "_" s) s)))
@@ -499,11 +615,14 @@
   [ast {:keys [source-file]}]
   (let [d (data/analyze (:data ast))
         cls (class-name (:program-id ast))
+        files (file-table ast d)
         cw (proxy [ClassWriter] [(int ClassWriter/COMPUTE_FRAMES)]
              (getCommonSuperClass [_ _] "java/lang/Object"))]
     (.visit cw Opcodes/V17 (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_FINAL Opcodes/ACC_SUPER) cls nil "java/lang/Object" nil)
     (when source-file (.visitSource cw source-file nil))
     (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "WS" "[B" nil nil))
+    (doseq [f (vals files)]
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field f) (str "L" FILE ";") nil nil)))
 
     (let [m (.visitMethod cw Opcodes/ACC_STATIC "<clinit>" "()V" nil nil)
           ctx {:mv m :cls cls}]
@@ -511,11 +630,20 @@
       (ldc-long-string ctx (latin1 (data/initial-image d)))
       (rt ctx "image" (str "(" STR ")[B"))
       (.visitFieldInsn m Opcodes/PUTSTATIC cls "WS" "[B")
+      (doseq [f (vals files)]
+        (.visitTypeInsn m Opcodes/NEW FILE)
+        (insn ctx Opcodes/DUP)
+        (ldc ctx (:name f))
+        (push-bool ctx (= :line (:org (:sel f))))
+        (push-bool ctx (:optional (:sel f)))
+        (push-int ctx (:size (:area f)))
+        (.visitMethodInsn m Opcodes/INVOKESPECIAL FILE "<init>" (str "(" STR "ZZI)V") false)
+        (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field f) (str "L" FILE ";")))
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (gen-run cw cls d (:procedure ast))
+    (gen-run cw cls d files (:procedure ast))
 
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "main" "([Ljava/lang/String;)V" nil nil)]
       (.visitCode m)

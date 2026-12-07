@@ -30,17 +30,19 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 | AST | `src/jobol/ast.clj` | All arithmetic verbs (ADD/SUBTRACT/MULTIPLY/DIVIDE … GIVING … REMAINDER) are reduced to `:compute` assignments. Statements carry `:line`. |
 | Storage | `src/jobol/data.clj` | Working-storage is one `byte[]` per program. Numeric DISPLAY items are zoned decimal with ASCII overpunch sign, so group moves, REDEFINES and OCCURS behave the COBOL way. The initial image (with VALUEs) is computed at compile time *using the runtime itself* and embedded as a string constant. |
 | Codegen | `src/jobol/codegen.clj` | All paragraphs go into one `run()` method. `PERFORM` pushes `(end-proc-id, return-id)` onto an `int[]` stack and jumps. Every paragraph/section end checks the top of that stack and dispatches back through a `lookupswitch`. This gives real COBOL semantics: fall-through, `PERFORM A THRU B`, `GO TO` out of a performed range. Arithmetic is `BigDecimal`. Emits `SourceFile`/`LineNumberTable`, so JVM stack traces point at COBOL lines. |
+| Files | `src/java/jobol/rt/CobFile.java` | Sequential files, line or record organisation. Each operation returns a COBOL file status. Codegen stores it in `FILE STATUS`, or aborts the run when the program declared no `FILE STATUS` and no `AT END` applies. FD records share one record area (laid out like REDEFINES). `STOP RUN` closes open files. |
 | Runtime | `src/java/jobol/rt/Rt.java` | Zoned-decimal get/set with truncation and ROUNDED, alphanumeric moves, numeric editing (`Z * $ , . + - CR DB B 0 /`, floating `$$$`/`---`), comparisons with space padding, bounds-checked subscripts and reference modification. |
 
 ## Supported subset
 
 - **Data:** levels 01–49, 77, 88 (multiple values, `THRU`), `PIC` X/A/9/S/V and numeric-edited, `VALUE`, `OCCURS` (nested), `REDEFINES`, `FILLER`, figurative constants. `USAGE` is parsed but every item is stored as DISPLAY.
 - **Verbs:** `DISPLAY [WITH NO ADVANCING]`, `ACCEPT`, `MOVE`, `INITIALIZE`, `SET … TO TRUE`, `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` (all forms, `GIVING`, `REMAINDER`, `ROUNDED`), `COMPUTE` (with `**`), `IF/ELSE/END-IF` (or period-terminated), `EVALUATE` (subject or `TRUE`, `THRU`, stacked `WHEN`, `OTHER`), `PERFORM` (out-of-line / inline, `THRU`, `TIMES`, `UNTIL`, `VARYING`, `WITH TEST AFTER`), `GO TO`, `EXIT [PERFORM|PARAGRAPH|PROGRAM]`, `CONTINUE`, `STOP RUN`, `GOBACK`.
+- **Files:** `SELECT [OPTIONAL] … ASSIGN TO` literal / data-name / external name (`DD_name`, `dd_name` or `name` env var), `ORGANIZATION [LINE|RECORD] SEQUENTIAL`, `FILE STATUS`; `FD` with multiple records; `OPEN INPUT/OUTPUT/EXTEND`, `READ [INTO] [AT END] [NOT AT END]`, `WRITE [FROM] [BEFORE|AFTER ADVANCING n LINES|PAGE]`, `CLOSE`.
 - **References:** `A OF B` qualification, subscripts with expressions, reference modification `X(start:len)`.
 
 ## Next steps (roughly by value)
 
-1. **Files:** `FILE-CONTROL`, `FD`, `OPEN/READ/WRITE/CLOSE` (line-sequential first), `AT END`.
+1. **More files:** `OPEN I-O` + `REWRITE`, `RELATIVE` and `INDEXED` organisation (`START`, `READ KEY`, `INVALID KEY`), `SORT`/`MERGE`, `DECLARATIVES`.
 2. **COPY books** in the preprocessor (with `REPLACING`).
 3. **String verbs:** `STRING`, `UNSTRING`, `INSPECT`, plus intrinsic `FUNCTION`s.
 4. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`).
@@ -48,3 +50,7 @@ clojure -X:build build/uber                        # target/jobol.jar (compiler 
 6. **CALL / LINKAGE SECTION**: one class per program, `USING` passes `(byte[], offset)` views.
 7. **Performance:** cache literal `BigDecimal`s in static fields; use `long` arithmetic when digits ≤ 18; split `run()` when it nears the 64 KB method limit.
 8. **Diagnostics:** semantic checks with source spans; better parse errors (expected-keyword lists).
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). Programs compiled by jobol link only the runtime classes in `jobol.rt` and can be distributed under any license.

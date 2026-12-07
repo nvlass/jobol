@@ -47,7 +47,25 @@
    :program (fn [& parts] (apply merge parts))
    :id-division (fn [pid] {:program-id pid})
    :program-id (fn [x] (if (map? x) (:v x) x))
-   :data-division (fn [& secs] {:data (vec (apply concat secs))})
+   :env-division (fn [& xs] (apply merge {} xs))
+   :io-section (fn [& selects] {:files (vec selects)})
+   :select (fn [& xs]
+             (let [[opt xs] (if (= :optional (first xs)) [true (rest xs)] [false xs])]
+               (apply merge {:name (first xs) :optional opt :org :record} (rest xs))))
+   :optional (constantly :optional)
+   :assign (fn [x] {:assign x})
+   :organization (fn [org] {:org org})
+   :line-sequential (constantly :line)
+   :record-sequential (constantly :record)
+   :access (constantly {})
+   :file-status (fn [r] {:status r})
+   :data-division (fn [& secs]
+                    (let [fds (mapcat :fds (filter map? secs))]
+                      {:data (vec (concat (mapcat :entries fds) (apply concat (remove map? secs))))
+                       :fds (mapv :fd fds)}))
+   :file-section (fn [& fds] {:fds fds})
+   :fd (fn [nm & entries]
+         {:fd nm :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)})
    :storage-section (fn [& entries] entries)
    :data-entry (fn [level & xs]
                  (let [[nm clauses] (if (string? (first xs)) [(first xs) (rest xs)] [nil xs])]
@@ -137,6 +155,20 @@
               (let [[tw [v from by c]] (if (contains? (first xs) :after) [(first xs) (rest xs)] [nil xs])]
                 {:loop :varying :after (boolean (:after tw)) :var v :from from :by by :cond c}))
    :test-when (fn [s] {:after (= s "AFTER")})
+   :open (fn [& groups] {:op :open :groups (vec groups)})
+   :open-group (fn [mode & files] {:mode mode :files (vec files)})
+   :open-mode {"INPUT" :input "OUTPUT" :output "EXTEND" :extend "I-O" :i-o}
+   :close (fn [& files] {:op :close :files (vec files)})
+   :read (fn [f & xs] (apply merge {:op :read :file f} xs))
+   :into (fn [r] {:into r})
+   :at-end (fn [body] {:at-end body})
+   :not-at-end (fn [body] {:not-at-end body})
+   :write (fn [rec & xs]
+            (merge {:op :write :record rec}
+                   (some #(when (:advancing %) %) xs)
+                   (when-let [from (first (remove :advancing xs))] {:from from})))
+   :advancing (fn [when-kw n] {:advancing (keyword (str/lower-case when-kw)) :lines n})
+   :page (constantly :page)
    :goto (fn [p] {:op :goto :proc p})
    :stop-run (constantly {:op :stop})
    :goback (constantly {:op :stop})

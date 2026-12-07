@@ -3,7 +3,7 @@
    Every quoted keyword like 'MOVE' is rewritten by jobol.parser into a word-boundary regex, and the
    set of such keywords becomes the reserved-word list that WORD (user-defined names) must avoid. *)
 
-program = id-division <env-division>? data-division? proc-division <end-program>?
+program = id-division env-division? data-division? proc-division <end-program>?
 
 (* ---------- IDENTIFICATION ---------- *)
 
@@ -12,14 +12,34 @@ program-id = <'PROGRAM-ID' '.'?> (WORD | string-lit) <'.'?>
 id-paragraph = ('AUTHOR' | 'INSTALLATION' | 'DATE-WRITTEN' | 'DATE-COMPILED' | 'SECURITY' | 'REMARKS') '.'? comment-entry
 comment-entry = #'(?s)(?:(?!\b(?:AUTHOR|INSTALLATION|DATE-WRITTEN|DATE-COMPILED|SECURITY|REMARKS)\b|\b(?:ENVIRONMENT|DATA|PROCEDURE)\s+DIVISION\b).)*'
 
-(* ---------- ENVIRONMENT (skipped for now) ---------- *)
+(* ---------- ENVIRONMENT ---------- *)
 
-env-division = 'ENVIRONMENT' 'DIVISION' '.' env-body
-env-body = #'(?s)(?:(?!\b(?:DATA|PROCEDURE)\s+DIVISION\b).)*'
+env-division = <'ENVIRONMENT' 'DIVISION' '.'> <config-section>? io-section?
+config-section = 'CONFIGURATION' 'SECTION' '.' skipped-body
+io-section = <'INPUT-OUTPUT' 'SECTION' '.'> (<'FILE-CONTROL' '.'> select*)? <io-control>?
+io-control = 'I-O-CONTROL' '.' skipped-body
+skipped-body = #'(?s)(?:(?!\b(?:INPUT-OUTPUT\s+SECTION|I-O-CONTROL|(?:DATA|PROCEDURE)\s+DIVISION)\b).)*'
+
+select = <'SELECT'> optional? WORD select-clause* <'.'>
+optional = <'OPTIONAL'>
+<select-clause> = assign | organization | access | file-status
+assign = <'ASSIGN' 'TO'?> (string-lit | WORD)
+organization = <('ORGANIZATION' 'IS'?)?> (line-sequential | record-sequential)
+line-sequential = <'LINE' 'SEQUENTIAL'>
+record-sequential = <'RECORD'? 'BINARY'? 'SEQUENTIAL'>
+access = <'ACCESS' 'MODE'? 'IS'? 'SEQUENTIAL'>
+file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 (* ---------- DATA ---------- *)
 
-data-division = <'DATA' 'DIVISION' '.'> storage-section*
+data-division = <'DATA' 'DIVISION' '.'> file-section? storage-section*
+file-section = <'FILE' 'SECTION' '.'> fd*
+fd = <'FD'> WORD <fd-clause>* <'.'> data-entry*
+fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
+          | 'BLOCK' 'CONTAINS'? integer ('TO' integer)? ('RECORDS' | 'CHARACTERS')?
+          | 'LABEL' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? ('STANDARD' | 'OMITTED')
+          | 'DATA' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? WORD+
+          | 'RECORDING' 'MODE'? 'IS'? WORD
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
 
 data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
@@ -48,6 +68,7 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
             | add-to | add-giving | sub-from | sub-giving | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
             | if | evaluate | perform | goto
+            | open | close | read | write
             | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue
 
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
@@ -71,6 +92,20 @@ remainder = <'REMAINDER'> ref
 compute = <'COMPUTE'> target+ <('=' | 'EQUAL')> arith <'END-COMPUTE'?>
 target = ref rounded?
 rounded = <'ROUNDED'>
+
+open = <'OPEN'> open-group+
+open-group = open-mode WORD+
+open-mode = 'INPUT' | 'OUTPUT' | 'EXTEND' | 'I-O'
+close = <'CLOSE'> WORD+
+(* AT END / NOT AT END make READ conditional: it then needs END-READ or the sentence period. *)
+read = <'READ'> WORD <'NEXT'?> <'RECORD'?> into? (read-handlers | <'END-READ'?>)
+<read-handlers> = (at-end not-at-end? | not-at-end) (<'END-READ'> | &'.')
+into = <'INTO'> ref
+at-end = <'AT'? 'END'> stmts
+not-at-end = <'NOT' 'AT'? 'END'> stmts
+write = <'WRITE'> ref (<'FROM'> operand)? advancing? <'END-WRITE'?>
+advancing = ('BEFORE' | 'AFTER') <'ADVANCING'?> (operand <('LINE' | 'LINES')?> | page)
+page = <'PAGE'>
 
 (* An IF without END-IF is closed by the sentence-ending period. *)
 if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts)? (<'END-IF'> | &'.')

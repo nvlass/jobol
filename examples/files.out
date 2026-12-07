@@ -1,0 +1,13 @@
+OPEN STATUS: 00
+LAST STATUS: 10
+RECORDS:     005
+| REGION            AMOUNT |
+| NORTH            $125.50 |
+| SOUTH             $34.99 |
+| EAST           $1,000.00 |
+| WEST               $0.99 |
+| NORTH             $50.00 |
+|                          |
+| TOTAL          $1,211.48 |
+OPTIONAL:    05
+OPTIONAL FILE READS AS EMPTY
