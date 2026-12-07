@@ -655,3 +655,37 @@
                                     "        RETURN S AT END MOVE \"Y\" TO D"
                                     "            NOT AT END DISPLAY K \" \" WITH NO ADVANCING END-RETURN"
                                     "    END-PERFORM."]))))))
+
+(deftest copies-validation-and-input
+  (testing "program-factory copies have separate storage, and separate subprograms"
+    (let [dir (doto (io/file (System/getProperty "java.io.tmpdir") (str "jobol-pool-" (System/nanoTime))) .mkdirs)
+          main (io/file dir "main.cbl")]
+      (spit main (programs ["MAIN" ["01 N PIC 99 VALUE 0."] nil nil ["    ADD 1 TO N CALL \"TICKER\" USING N GOBACK."]]))
+      (spit (io/file dir "ticker.cbl") (programs ["TICKER" ["01 CALLS PIC 99 VALUE 0."] ["01 L-N PIC 99."] "L-N"
+                                                   ["    ADD 1 TO CALLS COMPUTE L-N = L-N * 10 + CALLS GOBACK."]]))
+      (let [make (cob/program-factory (str main))
+            a (make)
+            b (make)]
+        (dotimes [_ 2] (with-out-str (cob/run a)))
+        (with-out-str (cob/run b))
+        (is (= 22M (:n (cob/fields a))) "copy A, second run: N = 12 * 10 + 2 (its TICKER ran twice), truncated to 99")
+        (is (= 11M (:n (cob/fields b))) "copy B's TICKER has its own call count"))))
+  (testing "check-fields reports what MOVE would silently lose"
+    (let [p (cob/load-source (free-program ["01 REC." "   05 NAME PIC X(5)." "   05 AMT PIC 9(3)V99." "   05 QTY PIC S99."
+                                            "01 TAB." "   05 ITEM PIC 9 OCCURS 2."]
+                                           "    GOBACK."))]
+      (is (= [] (cob/check-fields p {:rec {:name "ADA" :amt 999.99M :qty -5} :tab {:item [1 2]}})))
+      (is (= ["REC.NAME: 6 characters, the field holds 5"
+              "REC.AMT: 1234.5 has 4 integer digits, the field holds 3"
+              "REC.QTY: 1.5 has more than 0 decimal places"
+              "TAB.ITEM: 3 items, OCCURS 2"
+              "NOPE: no such field"]
+             (cob/check-fields p {:rec {:name "GRACEH" :amt 1234.5M :qty 1.5M} :tab {:item [1 2 3]} :nope 1})))
+      (is (= ["REC.AMT: -1 is negative, the field is unsigned" "REC.NAME: character 'Ω' is not in Latin-1"]
+             (cob/check-fields p {:rec {:amt -1 :name "Ω"}})))))
+  (testing "a screen program asking for more input than given stops, with the screens so far"
+    (let [e (try (cob/run-screens (cob/load-program "examples/menu.cbl") ["1"])
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (= :input-exhausted (:type (ex-data e))))
+      (is (= {:file "menu.cbl" :line 39} (:origin (ex-data e))) "the ACCEPT that ran dry")
+      (is (re-find #"CUSTOMER SHOWN" (last (:screens (ex-data e))))))))

@@ -78,6 +78,62 @@ public final class Program {
         writeGroup(root, 0, values, "");
     }
 
+    // What set() would silently lose: unknown names, text longer than its field, numbers with too many
+    // digits or decimals, negative numbers for unsigned items, non-numbers for numeric items, and
+    // characters outside Latin-1. Returns one message per problem; empty means set() is exact.
+    public List<String> check(Map<String, ?> values) {
+        List<String> problems = new ArrayList<>();
+        checkGroup(root, values, "", problems);
+        return problems;
+    }
+
+    private void checkGroup(Node g, Map<String, ?> values, String path, List<String> problems) {
+        for (Map.Entry<String, ?> e : values.entrySet()) {
+            Node c = null;
+            for (Node k : g.children) if (k.name.equals(e.getKey())) { c = k; break; }
+            String here = path.isEmpty() ? e.getKey() : path + "." + e.getKey();
+            if (c == null) { problems.add(here + ": no such field"); continue; }
+            Object v = e.getValue();
+            if (c.occurs > 0) {
+                if (!(v instanceof List)) { problems.add(here + ": OCCURS " + c.occurs + ", expected a list"); continue; }
+                List<?> items = (List<?>) v;
+                if (items.size() > c.occurs) problems.add(here + ": " + items.size() + " items, OCCURS " + c.occurs);
+                for (int i = 0; i < Math.min(items.size(), c.occurs); i++) checkOne(c, items.get(i), here + "[" + i + "]", problems);
+            } else {
+                checkOne(c, v, here, problems);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void checkOne(Node n, Object v, String path, List<String> problems) {
+        if (n.kind == 'g' && v instanceof Map) { checkGroup(n, (Map<String, ?>) v, path, problems); return; }
+        if (n.kind == 'n') {
+            BigDecimal d;
+            try {
+                d = v instanceof String ? new BigDecimal(((String) v).strip()) : decimal(v, path);
+            } catch (RuntimeException ex) {
+                problems.add(path + ": " + v + " is not a number");
+                return;
+            }
+            int digits = n.spec & 0xFFFFFF;
+            int intDigits = d.precision() - d.scale();
+            if (d.signum() < 0 && !n.signed) problems.add(path + ": " + d.toPlainString() + " is negative, the field is unsigned");
+            if (intDigits > digits - n.scale) {
+                problems.add(path + ": " + d.toPlainString() + " has " + intDigits + " integer digits, the field holds " + (digits - n.scale));
+            }
+            if (d.stripTrailingZeros().scale() > n.scale) {
+                problems.add(path + ": " + d.toPlainString() + " has more than " + n.scale + " decimal places");
+            }
+            return;
+        }
+        String s = String.valueOf(v);
+        if (s.length() > n.size) problems.add(path + ": " + s.length() + " characters, the field holds " + n.size);
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0xFF) { problems.add(path + ": character '" + s.charAt(i) + "' is not in Latin-1"); break; }
+        }
+    }
+
     @Override
     public String toString() {
         return "COBOL program " + cls.getName();

@@ -1,0 +1,91 @@
+# Using jobol: CLI, Clojure, Java
+
+## Command line
+
+```sh
+clojure -M:jobol run file.cbl [more.cbl …] [-I copydir] [-L calldir]
+clojure -M:jobol compile file.cbl [more.cbl …] [-I copydir] [-d outdir]
+clojure -M:jobol parse | ast | expand file.cbl
+```
+
+- **`run`** compiles in memory and runs the first program of the first file. Further files are loaded first, so their programs can be CALLed. The exit status is the program's `RETURN-CODE`, as with a DOS program's `ERRORLEVEL`.
+- **`compile`** writes one `.class` per program. Run them with `java -cp target/classes:outdir PROGRAM` (or with `target/jobol.jar` from `clojure -X:build build/uber`). A compiled program's `main` also exits with `RETURN-CODE`.
+- **`-I dir`** adds a copybook directory (`COBCPY` is searched too). **`-L dir`** sets where `CALL` looks for source (default: the main file's directory).
+- **`parse`**, **`ast`** and **`expand`** print the parse tree, the AST, and the source after `COPY`/`REPLACE`.
+- **`-Djobol.screen=ansi|line`** overrides the terminal detection for screen I/O.
+
+## Clojure: `jobol.repl`
+
+```clojure
+(require '[jobol.repl :as cob])
+```
+
+| Function | Does |
+|---|---|
+| `(cob/cobol path [opts])` | Compile, load and run; returns the program |
+| `(cob/cobol-source src [opts])` | The same for source text |
+| `(cob/load-program path [opts])` | Compile and load without running |
+| `(cob/load-source src [opts])` | The same for source text |
+| `(cob/program-factory path [opts])` | Compile once; returns a function that loads a new independent copy on each call |
+| `(cob/run p [values])` | Move `values` into the fields, then run |
+| `(cob/fields p [{:raw true}])` | The program's storage as nested data |
+| `(cob/set-fields! p values)` | Move values into fields without running |
+| `(cob/check-fields p values)` | What `set-fields!` would lose, as messages; `[]` when the values fit |
+| `(cob/reset p)` | Back to the initial `VALUE`s; closes files the program left open |
+| `(cob/run-screens p inputs [values])` | Run on a virtual screen, answering `ACCEPT`s from `inputs`; returns every screen |
+| `(cob/virtual-screen)`, `cob/*screen*`, `cob/screen-text`, `cob/screens` | Virtual screens for any run |
+| `cob/*on-eof*` | `:empty` (default) or `:error`: what `ACCEPT` does when input runs out |
+
+Options: `:copy-paths` (copybook directories), `:call-paths` (where `CALL` looks for source), `:with` (more files to load alongside, typically subprograms), `:set` (for `cobol`: values to move in first).
+
+**Console.** `DISPLAY` writes to `*out*` and `ACCEPT` reads lines from `*in*`, so `with-out-str` and `with-in-str` work. Compiler warnings go to `*err*`.
+
+**Names and values.** COBOL names become lower-case keywords: `CUST-ID` ↔ `:cust-id`. Groups are maps, `OCCURS` items vectors; `FILLER` is left out. Numeric items come back as `BigDecimal`s with their PICTURE's scale, everything else as strings with trailing spaces trimmed (`{:raw true}` keeps them). Values you set go through COBOL `MOVE` rules: text is padded or truncated, numbers are truncated to the PICTURE, a negative number loses its sign in an unsigned item. `check-fields` tells you when that would happen:
+
+```clojure
+(cob/check-fields p {:rec {:name "GRACEH" :amt 1234.5M}})
+;; => ["REC.NAME: 6 characters, the field holds 5"
+;;     "REC.AMT: 1234.5 has 4 integer digits, the field holds 3"]
+```
+
+**State.** A loaded program keeps its storage between runs, like a COBOL subprogram does between CALLs. `reset` starts over; so does loading it again.
+
+**Errors.** Compile errors and runtime errors are `ex-info`s whose data has `:origin {:file … :line …}`, the COBOL source position. `STOP RUN` ends the run and returns; it never exits the JVM.
+
+## Java: `jobol.rt.Program`
+
+Each compiled class carries a description of its storage, so any JVM language can use it without the compiler:
+
+```java
+Program p = Program.of(Class.forName("CONTROL_FLOW"));
+List<String> problems = p.check(Map.of("CUSTOMER", Map.of("NAME", "ADA")));
+p.run(Map.of("CUSTOMER", Map.of("NAME", "ADA", "BALANCE", new BigDecimal("12.50"))));
+Map<String, Object> fields = p.fields();     // COBOL names as keys; fields(true) keeps trailing spaces
+p.reset();
+```
+
+To load the same program more than once with separate storage, define it in separate `jobol.rt.ProgramLoader`s (`new ProgramLoader().define(name, bytes)`).
+
+## How CALL finds programs
+
+`CALL "NET-PAY"` looks for the class `NET_PAY` (the PROGRAM-ID with characters that are not allowed in a Java name replaced by `_`). It looks in this order:
+
+1. **The caller's own loader.** These are programs loaded together with the caller: the same source file, `:with` files, or programs compiled earlier for this copy. This is why every copy from `program-factory` has its own subprograms.
+2. **Programs registered by name**, i.e. everything loaded with `load-program`, `load-source` or the CLI. A later load of the same name replaces an earlier one.
+3. **Source on the call path.** `NAME.cbl` (or `.cob`, lower case, with `-` for `_`, or with the `_` dropped, as in 8.3 DOS names like `netpay.cbl`) is compiled on first use, into the caller's loader. The call path is the CLI's `-L` directories (default: the main file's directory), or `:call-paths` plus the program file's directory from the REPL.
+4. **The classpath**, for programs compiled ahead of time with `jobol compile`.
+
+Not found: `ON EXCEPTION` runs if the CALL has one, otherwise the run stops with `CALL "NAME": program not found`.
+
+## Consoles and screens
+
+`DISPLAY` and `ACCEPT` go through a `jobol.rt.Console`, chosen per thread (threads a program starts inherit it):
+
+| Console | When | Behaviour |
+|---|---|---|
+| `Terminal` | Default when stdin and stdout are a terminal | ANSI escape sequences for positions, colours and attributes; `ACCEPT … AT` edits its field in raw mode (via `stty`): typing stops at the field length, Backspace and the arrow keys edit |
+| Plain lines | Default otherwise (pipes, files) | `DISPLAY … AT` prints the text as a line; `ACCEPT … AT` reads a line |
+| `jobol.repl` console | During `cob/run` | Plain lines on `*out*`/`*in*` |
+| `VirtualScreen` | `cob/*screen*`, `cob/run-screens` | A 24×80 character grid. It snapshots the screen each time the program asks for input, so a run leaves behind every screen the user would have seen |
+
+From Java, install one with `Rt.setConsole(console)`; it returns the previous one.

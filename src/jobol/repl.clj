@@ -12,22 +12,33 @@
     (doseq [{:keys [file line message]} warnings]
       (println (str (or file "<source>") ":" line ": warning: " message)))))
 
+(def ^:dynamic *on-eof*
+  "What ACCEPT does when *in* has no more lines: :empty (an empty answer, as at a real end of
+  input) or :error (throw, so a loop waiting for input that never comes stops)."
+  :empty)
+
 (defn- console [^java.io.Writer out in]
-  (reify Console
-    (display [_ s newline]
-      (.write out ^String s)
-      (when newline (.write out "\n"))
-      (.flush out))
-    (accept [_]
-      (or (binding [*in* in] (read-line)) ""))))
+  (let [on-eof *on-eof*]
+    (reify Console
+      (display [_ s newline]
+        (.write out ^String s)
+        (when newline (.write out "\n"))
+        (.flush out))
+      (accept [_]
+        (or (binding [*in* in] (read-line))
+            (if (= on-eof :error)
+              (throw (ex-info "ACCEPT: no more input" {:type :input-exhausted}))
+              ""))))))
 
 (defn- runtime-error [^Program p ^Throwable e]
   (let [cls (.getName (.programClass p))
-        frame ^StackTraceElement (first (filter #(= cls (.getClassName ^StackTraceElement %)) (.getStackTrace e)))]
-    (ex-info (str "Runtime error: " (.getMessage e))
-             (cond-> {:type :runtime :program cls}
-               frame (assoc :origin {:file (.getFileName frame) :line (.getLineNumber frame)}))
-             e)))
+        frame ^StackTraceElement (first (filter #(= cls (.getClassName ^StackTraceElement %)) (.getStackTrace e)))
+        origin (when frame {:file (.getFileName frame) :line (.getLineNumber frame)})]
+    (if (instance? clojure.lang.ExceptionInfo e)
+      (if (or (:origin (ex-data e)) (nil? origin)) e (ex-info (ex-message e) (assoc (ex-data e) :origin origin) e))
+      (ex-info (str "Runtime error: " (.getMessage e))
+               (cond-> {:type :runtime :program cls} origin (assoc :origin origin))
+               e))))
 
 (def ^:private call-paths
   "Program -> {:dirs [..] :copy-paths [..]}: where its CALLs look for source not loaded yet."
@@ -61,7 +72,7 @@
                                                                  :on-warnings print-warnings})))]
     (try (f)
          (catch RuntimeException e
-           (throw (if (instance? clojure.lang.ExceptionInfo e) e (runtime-error p e))))
+           (throw (runtime-error p e)))
          (finally
            (Rt/setConsole prev)
            (Rt/setResolver prev-resolver)))))
@@ -75,26 +86,47 @@
     (instance? java.util.List x) (mapv ->clj x)
     :else x))
 
-(defn- compiled->program [{:keys [warnings] :as compiled} dirs opts]
-  (print-warnings warnings)
-  (let [p (Program/of (c/load-class compiled))]
-    (.put ^java.util.Map call-paths p {:dirs (vec dirs) :copy-paths (:copy-paths opts)})
-    p))
+(defn- factory
+  "Compiles once; returns a fn that loads an independent copy (own storage, own subprograms) per call.
+  register: also make the copy's programs callable by name from anywhere (last one loaded wins)."
+  [compiled dirs opts register]
+  (let [with (mapv #(c/compile-file % (select-keys opts [:copy-paths])) (:with opts))]
+    (run! (comp print-warnings :warnings) (cons compiled with))
+    (fn []
+      (let [loader (c/new-loader)
+            classes (concat (c/load-classes compiled loader) (mapcat #(c/load-classes % loader) with))
+            p (Program/of (first classes))]
+        (when register (run! #(Rt/register %) classes))
+        (.put ^java.util.Map call-paths p {:dirs (vec dirs) :copy-paths (:copy-paths opts)})
+        p))))
+
+(defn- file-dirs [path opts]
+  (concat (:call-paths opts) [(or (.getParent (io/file path)) ".")]))
+
+(defn program-factory
+  "Compiles a COBOL file once and returns a no-argument fn that loads a fresh, independent copy of it
+  each time it is called: separate storage, separate open files, separate subprograms. For serving
+  concurrent requests, keep a pool of copies. opts as for load-program."
+  ([path] (program-factory path {}))
+  ([path opts] (factory (c/compile-file path opts) (file-dirs path opts) opts false)))
 
 (defn load-program
   "Compiles a COBOL file and loads it without running it; every program in the file becomes callable.
   CALLs of programs not loaded yet compile NAME.cbl from :call-paths, then the file's directory.
-  opts: :copy-paths, :call-paths."
+  opts: :copy-paths, :call-paths, :with (more COBOL files to load alongside, e.g. subprograms)."
   (^Program [path] (load-program path {}))
-  (^Program [path opts]
-   (compiled->program (c/compile-file path opts)
-                      (concat (:call-paths opts) [(or (.getParent (io/file path)) ".")])
-                      opts)))
+  (^Program [path opts] ((factory (c/compile-file path opts) (file-dirs path opts) opts true))))
 
 (defn load-source
   "Like load-program, for COBOL source text (CALLs search only :call-paths)."
   (^Program [src] (load-source src {}))
-  (^Program [src opts] (compiled->program (c/compile-source src opts) (:call-paths opts) opts)))
+  (^Program [src opts] ((factory (c/compile-source src opts) (:call-paths opts) opts true))))
+
+(defn check-fields
+  "Problems set-fields! would hide by truncating, as strings (empty when the values fit exactly):
+  unknown names, text too long, numbers with too many digits or decimals, sign, non-Latin-1 text."
+  [^Program p values]
+  (vec (.check p (->cobol-names values))))
 
 (defn set-fields!
   "Moves values into fields by name, with COBOL MOVE rules. Nested maps address group members,
@@ -133,11 +165,16 @@
 
 (defn run-screens
   "Runs a screen program on a fresh virtual screen, answering its ACCEPTs from inputs in order.
-  Returns every screen it showed: one per ACCEPT, then the final one."
+  Returns every screen it showed: one per ACCEPT, then the final one. Asking for more input than
+  given throws ex-info {:type :input-exhausted :screens [...]}."
   ([^Program p inputs] (run-screens p inputs {}))
   ([^Program p inputs values]
    (let [s (virtual-screen)]
-     (binding [*screen* s]
-       (with-in-str (apply str (map #(str % "\n") inputs))
-         (run p values)))
+     (try
+       (binding [*screen* s
+                 *on-eof* :error]
+         (with-in-str (apply str (map #(str % "\n") inputs))
+           (run p values)))
+       (catch clojure.lang.ExceptionInfo e
+         (throw (ex-info (ex-message e) (assoc (ex-data e) :screens (conj (screens s) (screen-text s))) e))))
      (conj (screens s) (screen-text s)))))

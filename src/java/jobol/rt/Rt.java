@@ -575,7 +575,7 @@ public final class Rt {
 
     private static final java.util.Map<String, Class<?>> PROGRAMS = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static final InheritableThreadLocal<java.util.function.Function<String, Class<?>>> RESOLVER =
+    private static final InheritableThreadLocal<java.util.function.BiFunction<String, ProgramLoader, Class<?>>> RESOLVER =
         new InheritableThreadLocal<>();
 
     private static final ClassValue<java.lang.reflect.Method> CALL_METHOD = new ClassValue<>() {
@@ -599,22 +599,28 @@ public final class Rt {
         PROGRAMS.put(program.getName(), program);
     }
 
-    // Installs a fallback that finds (e.g. compiles) programs not registered yet, for this thread and
-    // the threads it starts. Returns the previous one.
-    public static java.util.function.Function<String, Class<?>> setResolver(java.util.function.Function<String, Class<?>> r) {
-        java.util.function.Function<String, Class<?>> prev = RESOLVER.get();
+    // Installs a fallback that finds (e.g. compiles) programs not loaded yet, for this thread and the
+    // threads it starts. It receives the class name and the caller's ProgramLoader (or null) to define
+    // the program in. Returns the previous one.
+    public static java.util.function.BiFunction<String, ProgramLoader, Class<?>> setResolver(
+            java.util.function.BiFunction<String, ProgramLoader, Class<?>> r) {
+        java.util.function.BiFunction<String, ProgramLoader, Class<?>> prev = RESOLVER.get();
         RESOLVER.set(r);
         return prev;
     }
 
-    // Lookup order: registered programs, the resolver, then classes visible to the caller's loader.
+    // Lookup order: the caller's own ProgramLoader, registered programs, the resolver, then classes
+    // visible to the caller's class loader.
     private static Class<?> resolve(String name, Class<?> caller) {
         String cn = className(name);
-        Class<?> c = PROGRAMS.get(cn);
-        if (c == null && RESOLVER.get() != null) c = RESOLVER.get().apply(cn);
+        ClassLoader cl = caller.getClassLoader();
+        ProgramLoader own = cl instanceof ProgramLoader ? (ProgramLoader) cl : null;
+        Class<?> c = own == null ? null : own.program(cn);
+        if (c == null) c = PROGRAMS.get(cn);
+        if (c == null && RESOLVER.get() != null) c = RESOLVER.get().apply(cn, own);
         if (c == null) {
             try {
-                c = Class.forName(cn, true, caller.getClassLoader());
+                c = Class.forName(cn, true, cl);
             } catch (ClassNotFoundException | LinkageError e) {
                 return null;
             }

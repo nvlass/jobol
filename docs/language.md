@@ -1,0 +1,101 @@
+# The COBOL jobol understands
+
+jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-85 plus the common Micro Focus / IBM extensions), not at the full 2014 standard. This page lists what compiles, how it behaves where that is not obvious, and what does not compile yet.
+
+## Source format
+
+- **Fixed format:** sequence area (columns 1–6), indicator (7: `*` and `/` comments, `D` debug lines skipped, `-` continuation of literals), code in 8–72. Text past column 72 is ignored with a warning, unless the file is card-style (sequence numbers in 1–6), where 73–80 is the identification area.
+- **Free format:** `>>SOURCE FORMAT FREE`, or detected automatically; `*>` starts a comment in either format.
+- **Case:** everything outside literals is uppercased, so `move a to b` works.
+- **`COPY name|"file" [OF|IN library] [SUPPRESS] [REPLACING …]`:** with `==pseudo text==`, words and literals as operands, and `LEADING`/`TRAILING`. Operands that start or end with a separator, like `:TAG:`, also match inside words (`:TAG:-NAME`). Nested COPY works; recursion is an error. Copybooks are searched in the including file's directory, then each `-I` directory, then `COBCPY`, trying the name as given and with `.cpy`, `.cbl`, `.cob` (either case).
+- **`REPLACE … BY … .`**, `REPLACE OFF`, and the COBOL 2002 `REPLACE ALSO` / `REPLACE LAST OFF`. It runs after COPY, so it reaches into copybooks.
+- **Errors and warnings** name the file and line where the text came from, including inside copybooks.
+
+## Identification and environment
+
+- `PROGRAM-ID. name.` (a word or a literal). `AUTHOR`, `DATE-WRITTEN` and the like are accepted and ignored.
+- `CONFIGURATION SECTION` is skipped entirely, so `SPECIAL-NAMES` settings such as `DECIMAL-POINT IS COMMA` have **no effect**.
+- `INPUT-OUTPUT SECTION` / `FILE-CONTROL`: see [Files](#files).
+
+## Data
+
+- **Levels** 01–49, 77, and 88 condition names (several values, `THRU` ranges, used with `IF name` and `SET name TO TRUE`).
+- **`PICTURE`:** `X`, `A`, `9`, `S`, `V`, and numeric editing: `Z`, `*`, `$`, `,`, `.`, `+`, `-`, `CR`, `DB`, `B`, `0`, `/`, with floating `$$$` / `+++` / `---`.
+- **`VALUE`** (literals and figurative constants), **`OCCURS`** (nested), **`REDEFINES`**, **`FILLER`**.
+- **`USAGE`:**
+
+  | Usage | Storage |
+  |---|---|
+  | `DISPLAY` (default) | One byte per digit; a negative sign is overpunched on the last digit (ASCII `p`–`y`) |
+  | `COMP-3`, `PACKED-DECIMAL` | Two digits per byte, sign in the last nibble: `C` positive, `D` negative, `F` unsigned. `S9(5)V99` +123.45 is `00 12 34 5C` |
+  | `COMP`, `COMP-4`, `BINARY` | Big-endian two's complement in 2, 4 or 8 bytes (up to 4, 9 or 18 digits); values are truncated to the PICTURE's digits |
+  | `COMP-5` | Like `COMP`, but truncated only by the binary size (`S9(4) COMP-5` holds −32768…32767) |
+
+  A `USAGE` on a group applies to all its items. `COMP-1` and `COMP-2` (floating point) are rejected. Text is stored as Latin-1 bytes.
+- **Figurative constants:** `ZERO(S|ES)`, `SPACE(S)`, `HIGH-VALUE(S)`, `LOW-VALUE(S)`, `QUOTE(S)`.
+- **`RETURN-CODE`** exists in every program as `S9(4)` unless the program declares it.
+
+## Procedure division
+
+- **Structure:** paragraphs and sections, `DECLARATIVES`, `PROCEDURE DIVISION USING …`.
+- **Data movement:** `MOVE` (elementary and group, with COBOL truncation, padding and editing), `INITIALIZE`, `SET … TO TRUE`, `SET … TO value`.
+- **Arithmetic:** `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` in all forms (`TO`, `FROM`, `BY`, `INTO`, `GIVING`, `REMAINDER`), `COMPUTE` with `+ - * / **` and parentheses, `ROUNDED`. Arithmetic is exact decimal (`BigDecimal`); division keeps 34 significant digits.
+- **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC`. Alphanumeric comparisons pad the shorter side with spaces.
+- **Control:** `IF … [ELSE] … END-IF` (or ended by a period), `EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`.
+
+  `PERFORM` follows real COBOL rules, which matter in old code: control falls through from one paragraph into the next; `PERFORM A THRU B` runs everything between them; a `GO TO` out of a performed range works; a range performed while it is already active is caught as an error.
+- **Strings:** `STRING … DELIMITED BY SIZE|x … INTO … [WITH POINTER p] [ON OVERFLOW …] [NOT ON OVERFLOW …]`; `UNSTRING … [DELIMITED BY [ALL] x [OR [ALL] y …]] INTO r [DELIMITER IN d] [COUNT IN c] … [WITH POINTER p] [TALLYING IN t] [ON OVERFLOW …]`; `INSPECT … TALLYING | REPLACING | TALLYING … REPLACING | CONVERTING … TO …` with `CHARACTERS`, `ALL`, `LEADING`, `FIRST` and `BEFORE`/`AFTER INITIAL`.
+
+  INSPECT makes one left-to-right scan in which, at each position, the first clause that matches wins. So in `TALLYING A FOR ALL "X" B FOR CHARACTERS`, characters counted for `A` are not also counted for `B`.
+- **Intrinsic functions:** `LENGTH`, `UPPER-CASE`, `LOWER-CASE`, `TRIM [LEADING|TRAILING]`, `REVERSE`, `CONCATENATE`, `NUMVAL`, `NUMVAL-C`, `ORD`, `CHAR`, `CURRENT-DATE`, `INTEGER`, `INTEGER-PART`, `ABS`, `MOD`, `REM`, `SQRT`, `MAX`, `MIN`, `SUM`. They work anywhere an operand does, including with reference modification: `FUNCTION CURRENT-DATE(1:8)`. `ORD` and `CHAR` use COBOL's 1-based ordinals (`ORD("A")` is 66).
+- **References:** qualification (`NAME OF CUSTOMER`), subscripts that are expressions, reference modification `X(start:length)`. Subscripts and reference modification are bounds-checked at run time.
+
+## Programs and CALL
+
+- A source file can hold several programs, each ending with `END PROGRAM name.` Nested programs are accepted but behave as ordinary separate programs (no `GLOBAL` or `COMMON` scoping).
+- `CALL "NAME" | CALL identifier [USING [BY REFERENCE | BY CONTENT | BY VALUE] arg …] [ON EXCEPTION …] [NOT ON EXCEPTION …] [END-CALL]`.
+  - `BY REFERENCE` (the default) lets the called program change the caller's item; `BY CONTENT` passes a copy. `BY VALUE` is treated like `BY CONTENT`.
+  - `ON EXCEPTION` runs when the program cannot be found; without it, that is a runtime error.
+  - After the call, `RETURN-CODE` holds the called program's `RETURN-CODE`.
+- The called program declares `LINKAGE SECTION` items and `PROCEDURE DIVISION USING` them; they are laid over the caller's storage, so their layouts must match (share a copybook).
+- `GOBACK` and `EXIT PROGRAM` return to the caller; `STOP RUN` ends the whole run, closing files on the way out.
+- A called program keeps its `WORKING-STORAGE` between calls; `CANCEL "NAME"` resets it.
+- How programs are found by name is described in [interop.md](interop.md#how-call-finds-programs).
+
+## Files
+
+- **`SELECT [OPTIONAL] file ASSIGN TO`** a literal path, a data item holding the path, or an external name looked up as environment variable `DD_name`, `dd_name` or `name`.
+- **`ORGANIZATION`:** `LINE SEQUENTIAL` (text lines), `[RECORD] SEQUENTIAL` (fixed-length records), `RELATIVE`, `INDEXED`. **`ACCESS MODE`:** `SEQUENTIAL`, `RANDOM`, `DYNAMIC`. **Keys:** `RECORD KEY`, `ALTERNATE RECORD KEY [WITH DUPLICATES]`, `RELATIVE KEY`. **`FILE STATUS`**.
+- **`FD`** with several record descriptions (they share one record area).
+- **Statements:** `OPEN INPUT | OUTPUT | EXTEND | I-O`, `READ [NEXT] [INTO] [KEY IS]`, `WRITE [FROM] [BEFORE|AFTER ADVANCING n LINES | PAGE]`, `REWRITE`, `DELETE`, `START KEY = | > | >=`, `CLOSE`, with `AT END` / `INVALID KEY` and their `NOT` forms.
+- **Errors:** every operation sets the standard two-digit status (`00`, `10`, `22`, `23`, `35` …). If a statement has no `AT END`/`INVALID KEY` for it, an applicable `USE AFTER ERROR PROCEDURE ON file | INPUT | OUTPUT | I-O | EXTEND` declarative runs; if there is none and no `FILE STATUS` either, the run stops with an error.
+- **Sorting:** `SD` files; `SORT file ON ASCENDING|DESCENDING KEY … [WITH DUPLICATES IN ORDER] USING … | INPUT PROCEDURE … GIVING … | OUTPUT PROCEDURE …`; `MERGE`; `RELEASE [FROM]`; `RETURN [INTO] AT END`. Numeric keys compare by value, others byte by byte; equal keys keep their input order.
+- Relative and indexed files use jobol's own on-disk format (fixed slots); they are not compatible with files written by other COBOL systems.
+
+## Terminal I/O
+
+- `DISPLAY item … [UPON name] [WITH NO ADVANCING]`, `ACCEPT item`.
+- `DISPLAY item … AT LLCC | AT LLLCCC | [AT] LINE n COL[UMN] m [attributes]`, several positioned groups per statement, and `ACCEPT item AT … [attributes]`.
+- Attributes: `BLANK SCREEN`, `BLANK LINE`, `ERASE [EOL | EOS]`, `HIGHLIGHT`, `LOWLIGHT`, `REVERSE-VIDEO`, `BLINK`, `UNDERLINE`, `BELL`, `FOREGROUND-COLOR n`, `BACKGROUND-COLOR n` (0–7, COBOL numbering); for input `UPDATE` (show and keep the current value), `SECURE` (echo `*`), `PROMPT [char]`, `AUTO` (move on when the field is full).
+- Where the screen goes (a terminal, plain lines, a virtual screen) is chosen at run time: see [interop.md](interop.md#consoles-and-screens).
+
+## Not supported yet
+
+| Missing | Notes |
+|---|---|
+| `SEARCH`, `SEARCH ALL`, `INDEXED BY`, `SET … UP/DOWN BY` | Table lookups; common in real programs |
+| `OCCURS … DEPENDING ON` | Variable-length tables and records |
+| `ON SIZE ERROR` / `NOT ON SIZE ERROR` | Arithmetic overflow handling; values are truncated silently |
+| `ALL "literal"`, abbreviated conditions (`A = 1 OR 2`) | |
+| `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SYNCHRONIZED`, level 66 `RENAMES` | |
+| `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
+| `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
+| `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
+| `GLOBAL`, `COMMON`, `IS INITIAL` programs | |
+| `GO TO … DEPENDING ON`, `ALTER`, `ENTRY` | |
+| `COMP-1`, `COMP-2` | Floating point |
+| `EXEC SQL`, `EXEC CICS` | Database and transaction-monitor code needs a different approach entirely |
+| Report Writer (`RD`, `GENERATE`) | |
+| Pointers, `ADDRESS OF`, `SET ADDRESS` | |
+| EBCDIC | Data is Latin-1/ASCII; packed and binary numbers from a mainframe are read correctly, text is not |
+| Compatibility with other compilers' indexed-file formats | |

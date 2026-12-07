@@ -1,0 +1,73 @@
+# How jobol works
+
+```
+COBOL source ─► preprocess ─► instaparse ─► AST ─► data layout ─► ASM ─► .class
+```
+
+| Stage | File | What it does |
+|---|---|---|
+| Preprocessor | `src/jobol/preprocess.clj` | Fixed/free format, comments, continuation lines, uppercasing outside literals; expands `COPY`, then applies `REPLACE`. Keeps a source map: each output line knows its file, its line there, and the main-file line of the `COPY` it came from |
+| Grammar | `resources/jobol/cobol.ebnf` | Plain EBNF for instaparse |
+| Parser | `src/jobol/parser.clj` | Rewrites keywords (below), parses, turns failures into errors with a source position |
+| AST | `src/jobol/ast.clj` | A tree of plain maps. Arithmetic verbs are all reduced to `:compute` assignments; statements carry `:line` (main file) and `:origin` (real file and line) |
+| Data layout | `src/jobol/data.clj` | Assigns every data item an offset and size, resolves `REDEFINES`, `OCCURS` and `USAGE`, and builds the initial storage image |
+| Codegen | `src/jobol/codegen.clj` | Emits one JVM class per program with ASM |
+| Compiler | `src/jobol/compiler.clj` | Glue: source to classes, class loading, finding CALLed source |
+| Runtime | `src/java/jobol/rt/` | Plain Java, no dependencies |
+
+## Parsing COBOL without a lexer
+
+COBOL has hundreds of reserved words and allows hyphens in names, so `MOVE-COUNT` is a name but `MOVE` is a verb. In the grammar, keywords are written plainly (`'MOVE'`). The parser rewrites each one into a regular expression that only matches a whole word (`MOVE` not followed by a letter, digit or hyphen). It also collects every keyword into the exclusion list of the `WORD` rule for user-defined names. That gives instaparse what a separate lexer would normally provide, and the grammar stays readable.
+
+A consequence: every keyword the grammar knows is reserved. If an old program uses, say, `COUNT` as a data name, it fails to parse, exactly as it would on a modern compiler.
+
+## Storage
+
+Each program has one `byte[] WS` holding all of its data: WORKING-STORAGE, file records, and `RETURN-CODE`. Every data item is an offset and a size in it, so group moves, `REDEFINES` and `OCCURS` behave exactly as in COBOL: a group is just a range of bytes.
+
+Numeric routines in `Rt` take a length argument that encodes the storage format: `(format << 24) | digits`, with format 0 = DISPLAY, 1 = packed, 2 = binary, 3 = native binary. For DISPLAY items that is simply the size, so text routines can use the same argument (`Rt.byteLen` decodes it).
+
+The initial image, with every `VALUE` applied, is computed at compile time using the runtime's own routines. It is stored in the class as a string constant and copied into `WS` by `reset()`.
+
+## Generated classes
+
+```java
+public final class PAYROLL {
+    public static byte[] WS;                     // all storage
+    public static final String FIELDS;           // description of every data item, for jobol.rt.Program
+    public static void run();                    // start a run: body(), then close files; catches STOP RUN
+    public static int call(byte[][] bufs, int[] offs);  // entry for CALL; returns RETURN-CODE
+    public static void reset();                  // close files, restore the initial image
+    public static void main(String[] args);      // run(), exit with RETURN-CODE
+    private static void body();                  // all paragraphs
+}
+```
+
+**PERFORM.** All paragraphs go into one method, `body()`, so that control can fall from one paragraph into the next as COBOL requires. `PERFORM X THRU Y` pushes two numbers onto a small `int[]` stack: the procedure whose end returns, and where to return to. Then it jumps to `X`. At the end of every paragraph and section the generated code checks whether the top of the stack names that paragraph; if so, it pops and jumps back through a `lookupswitch`, and otherwise falls through. That makes `GO TO` out of a performed range, `THRU` and overlapping performs behave as on a real COBOL system.
+
+**CALL.** Arguments travel as two arrays: a buffer and an offset for each one. `BY REFERENCE` passes the caller's own `WS` and the item's offset, `BY CONTENT` a fresh copy. In the called program, each `LINKAGE SECTION` 01 item is a static `(byte[], int)` pair, and every access to a linkage item goes through it. When a program is not being called, the pair points into its own `WS`, so it can also be run on its own. `STOP RUN` throws `StopRun`: each `call()` on the way up closes that program's files and passes it on, and the `run()` that started everything catches it.
+
+**Line numbers.** The class's `LineNumberTable` maps bytecode to COBOL lines, so JVM stack traces, and jobol's runtime errors, point at the COBOL source.
+
+## Runtime classes (`jobol.rt`)
+
+| Class | Purpose |
+|---|---|
+| `Rt` | Numeric get/set for every usage (truncation, `ROUNDED`), text moves, numeric editing, comparisons, subscript and reference-modification checks, STRING/UNSTRING, intrinsic functions, CALL lookup, the per-thread console |
+| `Program` | Fields by name for Java: `run`, `fields`, `set`, `check`, `reset` |
+| `ProgramLoader` | A class loader for one set of programs (one independent copy) |
+| `CobFile` | Sequential, relative and indexed files; returns COBOL file status codes |
+| `CobSort` | SORT and MERGE, in memory |
+| `Inspect` | The INSPECT scan |
+| `Console`, `Terminal`, `VirtualScreen` | Where DISPLAY and ACCEPT go |
+| `StopRun` | Unwinds CALLs on `STOP RUN` |
+
+## Adding a statement
+
+Take `ON SIZE ERROR` or a new verb as the example:
+
+1. **Grammar:** add a rule to `cobol.ebnf` and list it under `<statement>`. Use `<'END-X'?>` for the optional scope terminator, and the existing handler rules (`at-end`, `on-overflow` …) as models. New keywords become reserved words automatically.
+2. **AST:** add a transform for each new rule in `xf` in `ast.clj`. A statement transform returns a map with an `:op`; it gets `:line` and `:origin` added automatically.
+3. **Codegen:** add a `case` branch for the `:op` in `gen-stmt*`. Use `emit-loc` to address an item (it pushes buffer, offset, length), `emit-num` / `emit-str` for operand values, `store-num` / `store-str` to write, `gen-stmts` for nested statements, and `fail` for compile errors (they get the source position automatically).
+4. **Runtime:** put anything more than a few instructions into a static method in `Rt` (or a new class), and call it with `rt`. After changing Java, run `clojure -X:build build/javac`.
+5. **Tests:** a unit test in `test/jobol/compiler_test.clj`, and an example with a golden `.out` file if it is worth showing.

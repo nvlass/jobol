@@ -4,7 +4,7 @@
             [jobol.ast :as ast]
             [jobol.codegen :as codegen]
             [jobol.parser :as parser])
-  (:import (jobol.rt Rt)))
+  (:import (jobol.rt ProgramLoader Rt)))
 
 (set! *warn-on-reflection* true)
 
@@ -57,14 +57,20 @@
            (with-open [o (io/output-stream f)] (.write o bytes))
            f))))
 
+(defn new-loader ^ProgramLoader []
+  (ProgramLoader. (.getClassLoader Rt)))
+
 (defn load-classes
-  "Defines every program of a compilation in a fresh class loader and registers each for CALL."
-  [compiled]
-  (let [loader (clojure.lang.DynamicClassLoader.)
-        classes (mapv (fn [{:keys [class-name bytes]}] (.defineClass loader class-name bytes nil))
-                      (programs-of compiled))]
-    (run! #(Rt/register %) classes)
-    classes))
+  "Defines every program of a compilation. With no loader, a fresh ProgramLoader is used and the
+  programs are also registered for CALL by name from anywhere; with one, they are defined in it and
+  only programs in that loader see them first."
+  ([compiled]
+   (let [classes (load-classes compiled (new-loader))]
+     (run! #(Rt/register %) classes)
+     classes))
+  ([compiled ^ProgramLoader loader]
+   (mapv (fn [{:keys [class-name bytes]}] (.define loader class-name bytes))
+         (programs-of compiled))))
 
 (defn load-class
   "Loads (and registers) the compilation's programs; returns the first one."
@@ -82,14 +88,16 @@
 
 (defn source-resolver
   "A jobol.rt.Rt resolver: on the first CALL of a program that is not loaded yet, compiles NAME.cbl
-  (also .cob, lower case, with - or nothing for _) from dirs. opts as for compile-file, plus :on-warnings."
-  ^java.util.function.Function [dirs opts]
-  (reify java.util.function.Function
-    (apply [_ class-name]
+  (also .cob, lower case, with - or nothing for _) from dirs into the caller's ProgramLoader.
+  opts as for compile-file, plus :on-warnings."
+  ^java.util.function.BiFunction [dirs opts]
+  (reify java.util.function.BiFunction
+    (apply [_ class-name loader]
       (when-let [f (first (source-candidates dirs class-name))]
         (let [compiled (compile-file (str f) (dissoc opts :on-warnings))]
           (when-let [warn (:on-warnings opts)] (warn (:warnings compiled)))
-          (some #(when (= class-name (.getName ^Class %)) %) (load-classes compiled)))))))
+          (some #(when (= class-name (.getName ^Class %)) %)
+                (if loader (load-classes compiled loader) (load-classes compiled))))))))
 
 (defn run-compiled [compiled]
   (.invoke (.getMethod (load-class compiled) "run" (make-array Class 0)) nil (object-array 0)))
