@@ -49,6 +49,7 @@
 
 (def ^:private xf
   {:WORD identity
+   :compilation-unit (fn [& programs] (vec programs))
    :program (fn [& parts] (apply merge parts))
    :id-division (fn [pid] {:program-id pid})
    :program-id (fn [x] (if (map? x) (:v x) x))
@@ -83,6 +84,7 @@
    :sd (fn [nm & entries]
          {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)})
    :storage-section (fn [& entries] entries)
+   :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) entries))
    :data-entry (fn [level & xs]
                  (let [[nm clauses] (if (string? (first xs)) [(first xs) (rest xs)] [nil xs])]
                    (apply merge {:level level :name nm} clauses)))
@@ -98,11 +100,13 @@
    :usage-kind identity
 
    :proc-division (fn [& xs]
-                    {:procedure {:declaratives (vec (some :declaratives xs))
+                    {:procedure {:using (vec (some :proc-using xs))
+                                 :declaratives (vec (some :declaratives xs))
                                  :leading (vec (apply concat (filter vector? xs)))
                                  :paras (vec (filter :para xs))
                                  :sections (vec (filter :section xs))}})
    :declaratives (fn [& secs] {:declaratives (vec secs)})
+   :proc-using (fn [& names] {:proc-using (vec names)})
    :decl-section (fn [nm use & xs]
                    {:section nm
                     :use use
@@ -210,8 +214,17 @@
    :return (fn [f & xs] (apply merge {:op :return :file f} xs))
    :goto (fn [p] {:op :goto :proc p})
    :stop-run (constantly {:op :stop})
-   :goback (constantly {:op :stop})
-   :exit-program (constantly {:op :stop})
+   :goback (constantly {:op :goback})
+   :exit-program (constantly {:op :goback})
+   :call (fn [target & xs] (apply merge {:op :call :target target :args []} xs))
+   :call-using (fn [& xs]
+                 {:args (first (reduce (fn [[args mode] x]
+                                         (if (keyword? x) [args x] [(conj args {:mode mode :e x}) mode]))
+                                       [[] :reference] xs))})
+   :call-mode {"REFERENCE" :reference "CONTENT" :content "VALUE" :value}
+   :on-exception (fn [body] {:on-exception body})
+   :not-on-exception (fn [body] {:not-on-exception body})
+   :cancel (fn [& targets] {:op :cancel :targets (vec targets)})
    :exit-perform (constantly {:op :exit-perform})
    :exit-paragraph (constantly {:op :exit-paragraph})
    :exit (constantly {:op :noop})

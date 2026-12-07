@@ -1,7 +1,8 @@
 (ns jobol.repl
   "Compile and run COBOL from a Clojure REPL. DISPLAY goes to *out*, ACCEPT reads *in*, warnings go
   to *err*. Field names become kebab-case keywords: CUST-ID <-> :cust-id."
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.walk :as walk]
             [jobol.compiler :as c])
   (:import (jobol.rt Console Program Rt)))
@@ -28,12 +29,22 @@
                frame (assoc :origin {:file (.getFileName frame) :line (.getLineNumber frame)}))
              e)))
 
+(def ^:private call-paths
+  "Program -> {:dirs [..] :copy-paths [..]}: where its CALLs look for source not loaded yet."
+  (java.util.Collections/synchronizedMap (java.util.WeakHashMap.)))
+
 (defn- with-console [^Program p f]
-  (let [prev (Rt/setConsole (console *out* *in*))]
+  (let [prev (Rt/setConsole (console *out* *in*))
+        {:keys [dirs copy-paths]} (.get ^java.util.Map call-paths p)
+        prev-resolver (Rt/setResolver (when (seq dirs)
+                                        (c/source-resolver dirs {:copy-paths copy-paths
+                                                                 :on-warnings print-warnings})))]
     (try (f)
          (catch RuntimeException e
            (throw (if (instance? clojure.lang.ExceptionInfo e) e (runtime-error p e))))
-         (finally (Rt/setConsole prev)))))
+         (finally
+           (Rt/setConsole prev)
+           (Rt/setResolver prev-resolver)))))
 
 (defn- ->cobol-names [m]
   (walk/postwalk #(if (keyword? %) (str/upper-case (name %)) %) m))
@@ -44,19 +55,26 @@
     (instance? java.util.List x) (mapv ->clj x)
     :else x))
 
-(defn- compiled->program [{:keys [warnings] :as compiled}]
+(defn- compiled->program [{:keys [warnings] :as compiled} dirs opts]
   (print-warnings warnings)
-  (Program/of (c/load-class compiled)))
+  (let [p (Program/of (c/load-class compiled))]
+    (.put ^java.util.Map call-paths p {:dirs (vec dirs) :copy-paths (:copy-paths opts)})
+    p))
 
 (defn load-program
-  "Compiles a COBOL file and loads it without running it. opts: :copy-paths."
+  "Compiles a COBOL file and loads it without running it; every program in the file becomes callable.
+  CALLs of programs not loaded yet compile NAME.cbl from :call-paths, then the file's directory.
+  opts: :copy-paths, :call-paths."
   (^Program [path] (load-program path {}))
-  (^Program [path opts] (compiled->program (c/compile-file path opts))))
+  (^Program [path opts]
+   (compiled->program (c/compile-file path opts)
+                      (concat (:call-paths opts) [(or (.getParent (io/file path)) ".")])
+                      opts)))
 
 (defn load-source
-  "Like load-program, for COBOL source text."
+  "Like load-program, for COBOL source text (CALLs search only :call-paths)."
   (^Program [src] (load-source src {}))
-  (^Program [src opts] (compiled->program (c/compile-source src opts))))
+  (^Program [src opts] (compiled->program (c/compile-source src opts) (:call-paths opts) opts)))
 
 (defn set-fields!
   "Moves values into fields by name, with COBOL MOVE rules. Nested maps address group members,

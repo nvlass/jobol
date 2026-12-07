@@ -9,6 +9,7 @@ import java.math.BigInteger;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 // Storage is a byte[] per program; numeric DISPLAY items are zoned decimal with
 // ASCII overpunch ('p'..'y') on the last byte for negative values.
@@ -328,6 +329,96 @@ public final class Rt {
 
     public static int rmRest(BigDecimal start, int fieldLen) {
         return fieldLen - start.intValue() + 1;
+    }
+
+    // ---------------------------------------------------------------- CALL
+
+    private static final java.util.Map<String, Class<?>> PROGRAMS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final InheritableThreadLocal<java.util.function.Function<String, Class<?>>> RESOLVER =
+        new InheritableThreadLocal<>();
+
+    private static final ClassValue<java.lang.reflect.Method> CALL_METHOD = new ClassValue<>() {
+        protected java.lang.reflect.Method computeValue(Class<?> c) {
+            try {
+                return c.getMethod("call", byte[][].class, int[].class);
+            } catch (NoSuchMethodException e) {
+                return null;
+            }
+        }
+    };
+
+    // The JVM class name the compiler gives a PROGRAM-ID.
+    public static String className(String programId) {
+        String s = programId.strip().toUpperCase().replaceAll("[^A-Za-z0-9_$]", "_");
+        return !s.isEmpty() && Character.isDigit(s.charAt(0)) ? "_" + s : s;
+    }
+
+    // Makes a loaded program callable by name; a later registration of the same name replaces it.
+    public static void register(Class<?> program) {
+        PROGRAMS.put(program.getName(), program);
+    }
+
+    // Installs a fallback that finds (e.g. compiles) programs not registered yet, for this thread and
+    // the threads it starts. Returns the previous one.
+    public static java.util.function.Function<String, Class<?>> setResolver(java.util.function.Function<String, Class<?>> r) {
+        java.util.function.Function<String, Class<?>> prev = RESOLVER.get();
+        RESOLVER.set(r);
+        return prev;
+    }
+
+    // Lookup order: registered programs, the resolver, then classes visible to the caller's loader.
+    private static Class<?> resolve(String name, Class<?> caller) {
+        String cn = className(name);
+        Class<?> c = PROGRAMS.get(cn);
+        if (c == null && RESOLVER.get() != null) c = RESOLVER.get().apply(cn);
+        if (c == null) {
+            try {
+                c = Class.forName(cn, true, caller.getClassLoader());
+            } catch (ClassNotFoundException | LinkageError e) {
+                return null;
+            }
+        }
+        return CALL_METHOD.get(c) == null ? null : c;
+    }
+
+    public static boolean callable(String name, Class<?> caller) {
+        return resolve(name, caller) != null;
+    }
+
+    // CALL name USING ...: each argument is a (buffer, offset) pair. Returns the callee's RETURN-CODE.
+    public static int call(String name, Class<?> caller, byte[][] bufs, int[] offs) {
+        Class<?> c = resolve(name, caller);
+        if (c == null) throw new RuntimeException("COBOL: CALL \"" + name.strip() + "\": program not found");
+        try {
+            return (Integer) CALL_METHOD.get(c).invoke(null, bufs, offs);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable t = e.getCause();
+            if (t instanceof RuntimeException) throw (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new RuntimeException(t);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // CANCEL: the next CALL finds the program in its initial state.
+    public static void cancel(String name, Class<?> caller) {
+        Class<?> c = resolve(name, caller);
+        if (c == null) return;
+        try {
+            c.getMethod("reset").invoke(null);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static byte[] copyBytes(byte[] m, int off, int len) {
+        return Arrays.copyOfRange(m, off, off + len);
+    }
+
+    public static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.ISO_8859_1);
     }
 
     public static void display(String s, boolean newline) {

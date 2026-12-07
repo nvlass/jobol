@@ -3,6 +3,9 @@
    Every quoted keyword like 'MOVE' is rewritten by jobol.parser into a word-boundary regex, and the
    set of such keywords becomes the reserved-word list that WORD (user-defined names) must avoid. *)
 
+(* Several programs may share a source file. A contained (nested) program is accepted too, but it
+   becomes an ordinary separate program: its END PROGRAM may then come after the outer one's code. *)
+compilation-unit = (program | <end-program>)+
 program = id-division env-division? data-division? proc-division <end-program>?
 
 (* ---------- IDENTIFICATION ---------- *)
@@ -38,7 +41,7 @@ file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 (* ---------- DATA ---------- *)
 
-data-division = <'DATA' 'DIVISION' '.'> file-section? storage-section*
+data-division = <'DATA' 'DIVISION' '.'> file-section? (storage-section | linkage-section)*
 file-section = <'FILE' 'SECTION' '.'> (fd | sd)*
 fd = <'FD'> WORD <fd-clause>* <'.'> data-entry*
 sd = <'SD'> WORD <fd-clause>* <'.'> data-entry*
@@ -48,6 +51,7 @@ fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
           | 'DATA' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? WORD+
           | 'RECORDING' 'MODE'? 'IS'? WORD
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
+linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
 data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
@@ -65,7 +69,8 @@ usage-kind = 'DISPLAY' | 'COMP' | 'COMP-3' | 'COMP-5' | 'COMPUTATIONAL' | 'COMPU
 
 (* ---------- PROCEDURE ---------- *)
 
-proc-division = <'PROCEDURE' 'DIVISION' '.'> declaratives? sentence* paragraph* section*
+proc-division = <'PROCEDURE' 'DIVISION'> proc-using? <'.'> declaratives? sentence* paragraph* section*
+proc-using = <'USING'> (<'BY'? ('REFERENCE' | 'VALUE')>? WORD)+
 declaratives = <'DECLARATIVES' '.'> decl-section+ <'END' 'DECLARATIVES' '.'>
 decl-section = WORD <'SECTION' '.'> use sentence* paragraph*
 use = <'USE' 'GLOBAL'? 'AFTER' 'STANDARD'? ('ERROR' | 'EXCEPTION') 'PROCEDURE' 'ON'?> (use-mode | WORD+) <'.'>
@@ -81,6 +86,7 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
             | if | evaluate | perform | goto
             | open | close | read | write | rewrite | delete | start
             | sort | merge | release | return
+            | call | cancel
             | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue
 
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
@@ -140,6 +146,15 @@ input-procedure = <'INPUT' 'PROCEDURE' 'IS'?> proc-name (<'THRU' | 'THROUGH'> pr
 output-procedure = <'OUTPUT' 'PROCEDURE' 'IS'?> proc-name (<'THRU' | 'THROUGH'> proc-name)?
 release = <'RELEASE'> ref (<'FROM'> operand)?
 return = <'RETURN'> WORD <'RECORD'?> into? at-end not-at-end? (<'END-RETURN'> | &'.')
+
+call = <'CALL'> (string-lit | ref) call-using?
+       (exception-handlers (<'END-CALL'> | &'.') | <'END-CALL'?>)
+call-using = <'USING'> (call-mode | operand)+
+call-mode = <'BY'?> ('REFERENCE' | 'CONTENT' | 'VALUE')
+<exception-handlers> = on-exception not-on-exception? | not-on-exception
+on-exception = <'ON'? ('EXCEPTION' | 'OVERFLOW')> stmts
+not-on-exception = <'NOT' 'ON'? ('EXCEPTION' | 'OVERFLOW')> stmts
+cancel = <'CANCEL'> (string-lit | ref)+
 
 (* An IF without END-IF is closed by the sentence-ending period. *)
 if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts)? (<'END-IF'> | &'.')

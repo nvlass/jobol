@@ -1,7 +1,7 @@
 (ns jobol.codegen
   (:require [clojure.string :as str]
             [jobol.data :as data])
-  (:import [org.objectweb.asm ClassWriter MethodVisitor Label Opcodes]
+  (:import [org.objectweb.asm ClassWriter MethodVisitor Label Opcodes Type]
            [java.nio.charset StandardCharsets]))
 
 (set! *warn-on-reflection* true)
@@ -12,6 +12,7 @@
 (def ^:private SB "java/lang/StringBuilder")
 (def ^:private FILE "jobol/rt/CobFile")
 (def ^:private SORT "jobol/rt/CobSort")
+(def ^:private CLASS "Ljava/lang/Class;")
 
 ;; Locals in run(): 0 = int[] perform stack of (end-proc-id, return-id) pairs, 1 = its pointer.
 (def ^:private first-free-local 2)
@@ -88,6 +89,25 @@
     :ref (let [k (field-kind (data/resolve-data (:data ctx) e) e)]
            (if (= k :edited) :alnum k))))
 
+(defn- level-01 [ctx n]
+  (let [nodes (:nodes (:data ctx))]
+    (loop [n n] (if (= 0 (:parent n)) n (recur (nodes (:parent n)))))))
+
+(defn- push-base
+  "Pushes (byte[] mem, int offset) for node n. LINKAGE items live wherever the caller's argument is:
+  each LINKAGE 01 has a static (L$id, LO$id) pointer pair, aimed at the program's own WS when not called."
+  [ctx n]
+  (let [root (level-01 ctx n)]
+    (if (:linkage root)
+      (let [m (mv ctx)]
+        (.visitFieldInsn m Opcodes/GETSTATIC (:cls ctx) (str "L$" (:id root)) "[B")
+        (.visitFieldInsn m Opcodes/GETSTATIC (:cls ctx) (str "LO$" (:id root)) "I")
+        (when (not= n root)
+          (push-int ctx (- (:offset n) (:offset root)))
+          (insn ctx Opcodes/IADD)))
+      (do (push-mem ctx)
+          (push-int ctx (:offset n))))))
+
 (defn- emit-loc
   "Pushes (byte[] mem, int offset, int length) for a data reference; returns the resolved node."
   [ctx ref]
@@ -96,8 +116,7 @@
         subs (:subs ref)]
     (when (not= (count dims) (count subs))
       (fail ctx (str (:name ref) " needs " (count dims) " subscript(s), got " (count subs))))
-    (push-mem ctx)
-    (push-int ctx (:offset n))
+    (push-base ctx n)
     (doseq [[d s] (map vector dims subs)]
       (emit-num ctx s)
       (push-int ctx (:count d))
@@ -604,12 +623,87 @@
       (gen-status ctx file 30 "CLOSE"))))
 
 (defn- gen-return
-  "STOP RUN closes any files still open."
+  "GOBACK, EXIT PROGRAM, or the end of the procedure: back to whoever ran or called the program."
   [ctx]
-  (doseq [file (vals (:files ctx))]
-    (push-file ctx file)
-    (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "closeQuietly" "()V" false))
   (insn ctx Opcodes/RETURN))
+
+(defn- gen-stop-run [ctx]
+  (.visitTypeInsn (mv ctx) Opcodes/NEW "jobol/rt/StopRun")
+  (insn ctx Opcodes/DUP)
+  (.visitMethodInsn (mv ctx) Opcodes/INVOKESPECIAL "jobol/rt/StopRun" "<init>" "()V" false)
+  (insn ctx Opcodes/ATHROW))
+
+;; ---------------------------------------------------------------- CALL
+
+(def ^:private return-code-ref {:t :ref :name "RETURN-CODE" :quals [] :subs []})
+
+(defn- push-program-name [ctx target]
+  (if (= :ref (:t target)) (emit-str ctx target :raw) (ldc ctx (:v target)))
+  (.visitLdcInsn (mv ctx) (Type/getObjectType (:cls ctx))))
+
+(defn- gen-call-program
+  "CALL: arguments become parallel (byte[][], int[]) arrays. BY REFERENCE passes the caller's own
+  storage; BY CONTENT/VALUE and literals pass a copy. The callee's RETURN-CODE comes back as an int."
+  [ctx {:keys [target args on-exception not-on-exception]}]
+  (let [bufs (new-local ctx :obj)
+        offs (new-local ctx :obj)
+        rc (new-local ctx :int)
+        handled (or on-exception not-on-exception)
+        missing (Label.)
+        end (Label.)]
+    (when handled
+      (push-program-name ctx target)
+      (rt ctx "callable" (str "(" STR CLASS ")Z"))
+      (jump ctx Opcodes/IFEQ missing))
+    (push-int ctx (count args))
+    (.visitTypeInsn (mv ctx) Opcodes/ANEWARRAY "[B")
+    (var-insn ctx Opcodes/ASTORE bufs)
+    (push-int ctx (count args))
+    (.visitIntInsn (mv ctx) Opcodes/NEWARRAY Opcodes/T_INT)
+    (var-insn ctx Opcodes/ASTORE offs)
+    (doseq [[i {:keys [mode e]}] (map-indexed vector args)]
+      (if (and (= :reference mode) (= :ref (:t e)))
+        (let [m (new-local ctx :obj)
+              o (new-local ctx :int)]
+          (emit-loc ctx e)
+          (insn ctx Opcodes/POP)
+          (var-insn ctx Opcodes/ISTORE o)
+          (var-insn ctx Opcodes/ASTORE m)
+          (var-insn ctx Opcodes/ALOAD bufs) (push-int ctx i) (var-insn ctx Opcodes/ALOAD m) (insn ctx Opcodes/AASTORE)
+          (var-insn ctx Opcodes/ALOAD offs) (push-int ctx i) (var-insn ctx Opcodes/ILOAD o) (insn ctx Opcodes/IASTORE))
+        (do (var-insn ctx Opcodes/ALOAD bufs)
+            (push-int ctx i)
+            (case (:t e)
+              :ref (do (emit-loc ctx e) (rt ctx "copyBytes" "([BII)[B"))
+              (:str :num) (do (ldc ctx (:v e)) (rt ctx "bytes" (str "(" STR ")[B")))
+              (fail ctx "Figurative constants cannot be passed to CALL"))
+            (insn ctx Opcodes/AASTORE))))
+    (push-program-name ctx target)
+    (var-insn ctx Opcodes/ALOAD bufs)
+    (var-insn ctx Opcodes/ALOAD offs)
+    (rt ctx "call" (str "(" STR CLASS "[[B[I)I"))
+    (var-insn ctx Opcodes/ISTORE rc)
+    (let [n (emit-loc ctx return-code-ref)]
+      (insn ctx Opcodes/POP)
+      (push-int ctx (:size n))
+      (var-insn ctx Opcodes/ILOAD rc)
+      (insn ctx Opcodes/I2L)
+      (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC "java/math/BigDecimal" "valueOf" (str "(J)" BD) false)
+      (push-int ctx (or (:scale n) 0))
+      (push-bool ctx (:signed n))
+      (push-bool ctx false)
+      (rt ctx "setNum" (str "([BII" BD "IZZ)V")))
+    (gen-stmts ctx not-on-exception)
+    (when handled
+      (jump ctx Opcodes/GOTO end)
+      (mark ctx missing)
+      (gen-stmts ctx on-exception)
+      (mark ctx end))))
+
+(defn- gen-cancel [ctx {:keys [targets]}]
+  (doseq [t targets]
+    (push-program-name ctx t)
+    (rt ctx "cancel" (str "(" STR CLASS ")V"))))
 
 ;; ---------------------------------------------------------------- statements
 
@@ -713,7 +807,10 @@
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
     :goto (jump ctx Opcodes/GOTO (:start (find-proc ctx (:proc s))))
-    :stop (gen-return ctx)
+    :stop (gen-stop-run ctx)
+    :goback (gen-return ctx)
+    :call (gen-call-program ctx s)
+    :cancel (gen-cancel ctx s)
     :open (gen-open ctx s)
     :read (gen-read ctx s)
     :write (gen-write ctx s)
@@ -766,7 +863,7 @@
         (partition-by :section (filter :section procs))))
 
 (defn- gen-run [^ClassWriter cw cls d files sorts procedure]
-  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
+  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)
         procs (flatten-procs procedure)
         sections (section-table procs)
         section-ends (into {} (map (fn [[_ s]] [(:last s) (:id s)])) sections)
@@ -880,8 +977,18 @@
 (defn generate
   "Compiles a jobol AST to JVM bytecode. Returns {:class-name .. :bytes ..}."
   [ast {:keys [source-file]}]
-  (let [d (data/analyze (:data ast))
+  (let [entries (:data ast)
+        d (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
+                          entries
+                          (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}])))
         cls (class-name (:program-id ast))
+        linkage (filter :linkage (rest (:nodes d)))
+        using (vec (for [nm (:using (:procedure ast))
+                         :let [n (data/resolve-data d {:t :ref :name nm :quals []})]]
+                     (if (and (:linkage n) (= 0 (:parent n)))
+                       (:id n)
+                       (semantic-error (str "PROCEDURE DIVISION USING " nm ": not a 01/77 item of the LINKAGE SECTION")))))
+        rc (data/resolve-data d return-code-ref)
         files (file-table ast d)
         sorts (sort-table ast d)
         cw (proxy [ClassWriter] [(int ClassWriter/COMPUTE_FRAMES)]
@@ -894,6 +1001,9 @@
       (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field f) (str "L" FILE ";") nil nil)))
     (doseq [sf (vals sorts)]
       (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field sf) (str "L" SORT ";") nil nil)))
+    (doseq [n linkage]
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "L$" (:id n)) "[B" nil nil))
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "LO$" (:id n)) "I" nil nil)))
 
     (let [m (.visitMethod cw Opcodes/ACC_STATIC "<clinit>" "()V" nil nil)
           ctx {:mv m :cls cls}]
@@ -923,24 +1033,118 @@
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "reset" "()V" nil nil)
+    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "closeFiles" "()V" nil nil)
           ctx {:mv m :cls cls :files files}]
       (.visitCode m)
       (doseq [f (vals files)]
         (push-file ctx f)
         (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "closeQuietly" "()V" false))
+      (insn ctx Opcodes/RETURN)
+      (.visitMaxs m 0 0)
+      (.visitEnd m))
+
+    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "unlink" "()V" nil nil)
+          ctx {:mv m :cls cls}]
+      (.visitCode m)
+      (doseq [n linkage]
+        (push-mem ctx)
+        (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "L$" (:id n)) "[B")
+        (push-int ctx (:offset n))
+        (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "LO$" (:id n)) "I"))
+      (insn ctx Opcodes/RETURN)
+      (.visitMaxs m 0 0)
+      (.visitEnd m))
+
+    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "reset" "()V" nil nil)
+          ctx {:mv m :cls cls}]
+      (.visitCode m)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "closeFiles" "()V" false)
       (ldc-long-string ctx (latin1 (data/initial-image d)))
       (rt ctx "image" (str "(" STR ")[B"))
       (.visitFieldInsn m Opcodes/PUTSTATIC cls "WS" "[B")
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
     (gen-run cw cls d files sorts (:procedure ast))
 
+    ;; run(): this program starts the run unit, so it is where STOP RUN ends up.
+    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
+          ctx {:mv m :cls cls}
+          start (Label.) end (Label.) handler (Label.) done (Label.)]
+      (.visitCode m)
+      (.visitTryCatchBlock m start end handler "jobol/rt/StopRun")
+      (mark ctx start)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "body" "()V" false)
+      (mark ctx end)
+      (jump ctx Opcodes/GOTO done)
+      (mark ctx handler)
+      (insn ctx Opcodes/POP)
+      (mark ctx done)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "closeFiles" "()V" false)
+      (insn ctx Opcodes/RETURN)
+      (.visitMaxs m 0 0)
+      (.visitEnd m))
+
+    ;; call(byte[][], int[]): entry point for CALL. Files stay open between calls, as in COBOL;
+    ;; a STOP RUN passing through closes them.
+    (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "call" "([[B[I)I" nil nil)
+          ctx {:mv m :cls cls}
+          start (Label.) end (Label.) on-stop (Label.) on-error (Label.)]
+      (.visitCode m)
+      (.visitTryCatchBlock m start end on-stop "jobol/rt/StopRun")
+      (.visitTryCatchBlock m start end on-error nil)
+      (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (:size rc)) (push-zero ctx)
+      (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc)) (push-bool ctx false)
+      (rt ctx "setNum" (str "([BII" BD "IZZ)V"))
+      (doseq [[i id] (map-indexed vector using)]
+        (let [skip (Label.)]
+          (var-insn ctx Opcodes/ALOAD 0) (insn ctx Opcodes/ARRAYLENGTH) (push-int ctx i)
+          (jump ctx Opcodes/IF_ICMPLE skip)
+          (var-insn ctx Opcodes/ALOAD 0) (push-int ctx i) (insn ctx Opcodes/AALOAD)
+          (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "L$" id) "[B")
+          (var-insn ctx Opcodes/ALOAD 1) (push-int ctx i) (insn ctx Opcodes/IALOAD)
+          (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "LO$" id) "I")
+          (mark ctx skip)))
+      (mark ctx start)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "body" "()V" false)
+      (mark ctx end)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
+      (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (:size rc))
+      (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc))
+      (rt ctx "getNum" (str "([BIIIZ)" BD))
+      (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "java/math/BigDecimal" "intValue" "()I" false)
+      (insn ctx Opcodes/IRETURN)
+      (mark ctx on-stop)
+      (var-insn ctx Opcodes/ASTORE 2)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "closeFiles" "()V" false)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
+      (var-insn ctx Opcodes/ALOAD 2)
+      (insn ctx Opcodes/ATHROW)
+      (mark ctx on-error)
+      (var-insn ctx Opcodes/ASTORE 2)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
+      (var-insn ctx Opcodes/ALOAD 2)
+      (insn ctx Opcodes/ATHROW)
+      (.visitMaxs m 0 0)
+      (.visitEnd m))
+
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "main" "([Ljava/lang/String;)V" nil nil)]
       (.visitCode m)
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "run" "()V" false)
+      ;; like a DOS program's ERRORLEVEL: a non-zero RETURN-CODE becomes the exit status
+      (let [ctx {:mv m :cls cls} done (Label.)]
+        (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (:size rc))
+        (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc))
+        (rt ctx "getNum" (str "([BIIIZ)" BD))
+        (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "java/math/BigDecimal" "intValue" "()I" false)
+        (insn ctx Opcodes/DUP)
+        (jump ctx Opcodes/IFEQ done)
+        (.visitMethodInsn m Opcodes/INVOKESTATIC "java/lang/System" "exit" "(I)V" false)
+        (insn ctx Opcodes/ICONST_0)
+        (mark ctx done)
+        (insn ctx Opcodes/POP))
       (.visitInsn m Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))

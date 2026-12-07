@@ -36,8 +36,11 @@
                 in (io/file (str base ".in"))]
           :when (.exists expected)]
     (testing path
-      (is (= (slurp expected)
-             (run-capturing (c/compile-file path) (if (.exists in) (slurp in) "")))))))
+      (let [prev (Rt/setResolver (c/source-resolver ["examples"] {}))]
+        (try
+          (is (= (slurp expected)
+                 (run-capturing (c/compile-file path) (if (.exists in) (slurp in) ""))))
+          (finally (Rt/setResolver prev)))))))
 
 (defn- are-edits [cases]
   (doseq [[v mask expected] cases]
@@ -401,7 +404,7 @@
              (with-in-str "GRACE\n" (with-out-str (cob/run p {:account {:owner "ada" :balance 100}}))))))
     (testing "fields come back as nested data; text is trimmed unless :raw; FILLER is left out"
       (is (= {:rate 0.050M :runs 1M :account {:owner "ada" :balance 105.00M}
-              :history {:entry [{:amount 0M} {:amount 0M} {:amount 0M}]} :name "GRACE"}
+              :history {:entry [{:amount 0M} {:amount 0M} {:amount 0M}]} :name "GRACE" :return-code 0M}
              (cob/fields p)))
       (is (= "ada     " (get-in (cob/fields p {:raw true}) [:account :owner]))))
     (testing "storage persists between runs until reset"
@@ -433,3 +436,64 @@
             (try (.run p {"ACCOUNT" {"OWNER" "JAVA" "BALANCE" 200}})
                  (finally (Rt/setConsole prev))))))
       (is (= 210.00M (get-in (into {} (.fields p)) ["ACCOUNT" "BALANCE"]))))))
+
+(defn- programs
+  "Several free-format programs in one source, each [program-id data-lines using proc-lines]."
+  [& specs]
+  (str/join "\n"
+            (cons ">>SOURCE FORMAT FREE"
+                  (mapcat (fn [[id ws linkage using proc]]
+                            (concat ["IDENTIFICATION DIVISION." (str "PROGRAM-ID. " id ".") "DATA DIVISION."
+                                     "WORKING-STORAGE SECTION."]
+                                    ws
+                                    (when (seq linkage) (cons "LINKAGE SECTION." linkage))
+                                    [(str "PROCEDURE DIVISION" (when using (str " USING " using)) ".")]
+                                    proc
+                                    [(str "END PROGRAM " id ".")]))
+                          specs))))
+
+(deftest call-and-linkage
+  (testing "BY REFERENCE shares the caller's storage, BY CONTENT passes a copy, groups keep their layout"
+    (is (= "ADA-X|7|BOB|+0003\n"
+           (run-src (programs ["MAIN" ["01 REC." "   05 NM PIC X(5) VALUE \"ADA\"." "   05 QTY PIC 9 VALUE 6."
+                                       "01 OTH PIC X(3) VALUE \"BOB\"."] nil nil
+                               ["    CALL \"SUB\" USING REC BY CONTENT OTH"
+                                "    DISPLAY NM \"|\" QTY \"|\" OTH \"|\" RETURN-CODE."]]
+                              ["SUB" [] ["01 L-REC." "   05 L-NM PIC X(5)." "   05 L-QTY PIC 9." "01 L-OTHER PIC X(3)."]
+                               "L-REC L-OTHER"
+                               ["    MOVE \"-X\" TO L-NM(4:2) ADD 1 TO L-QTY"
+                                "    MOVE \"ZZZ\" TO L-OTHER MOVE 3 TO RETURN-CODE"
+                                "    GOBACK."]])))))
+  (testing "WORKING-STORAGE persists between calls until CANCEL; CALL by identifier"
+    (is (= "1\n2\n1\n"
+           (run-src (programs ["MAIN" ["01 PGM PIC X(8) VALUE \"COUNTER\"."] nil nil
+                               ["    CALL PGM CALL \"COUNTER\" CANCEL \"COUNTER\" CALL PGM."]]
+                              ["COUNTER" ["01 N PIC 9 VALUE 0."] nil nil
+                               ["    ADD 1 TO N DISPLAY N EXIT PROGRAM."]])))))
+  (testing "STOP RUN in a called program ends the whole run"
+    (is (= "IN SUB\n"
+           (run-src (programs ["MAIN" [] nil nil ["    CALL \"SUB\" DISPLAY \"NOT REACHED\"."]]
+                              ["SUB" [] nil nil ["    DISPLAY \"IN SUB\" STOP RUN."]])))))
+  (testing "ON EXCEPTION when the program cannot be found; otherwise a runtime error"
+    (is (= "MISSING\nFOUND\n"
+           (run-src (programs ["MAIN" [] nil nil
+                               ["    CALL \"NOPE\" ON EXCEPTION DISPLAY \"MISSING\" END-CALL"
+                                "    CALL \"SUB\" ON EXCEPTION DISPLAY \"MISSING\""
+                                "        NOT ON EXCEPTION DISPLAY \"FOUND\" END-CALL."]]
+                              ["SUB" [] nil nil ["    GOBACK."]]))))
+    (let [e (try (cob/cobol-source (programs ["MAIN" [] nil nil ["    CALL \"NOPE\"."]]))
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (re-find #"CALL \"NOPE\": program not found" (ex-message e)))))
+  (testing "a program with a LINKAGE SECTION also runs on its own, on its own storage"
+    (let [p (cob/load-source (programs ["DOUBLE" [] ["01 L-N PIC 99."] "L-N" ["    COMPUTE L-N = L-N * 2."]]))]
+      (cob/run p {:l-n 21})
+      (is (= 42M (:l-n (cob/fields p))))))
+  (testing "CALL compiles NAME.cbl from the call path on first use"
+    (let [dir (doto (io/file (System/getProperty "java.io.tmpdir") (str "jobol-call-" (System/nanoTime))) .mkdirs)]
+      (spit (io/file dir "greeter.cbl") (programs ["GREETER" [] ["01 WHO PIC X(5)."] "WHO" ["    DISPLAY \"HI \" WHO."]]))
+      (is (= "HI GRACE\n"
+             (with-out-str (cob/cobol-source (programs ["MAIN" [] nil nil ["    CALL \"GREETER\" USING \"GRACE\"."]])
+                                             {:call-paths [(str dir)]}))))))
+  (testing "PROCEDURE DIVISION USING names LINKAGE items only"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"USING X: not a 01/77 item of the LINKAGE SECTION"
+                          (c/compile-source (programs ["P" ["01 X PIC 9."] nil "X" ["    GOBACK."]]))))))
