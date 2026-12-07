@@ -36,10 +36,14 @@
          gen #(codegen/generate % {:source-file (some-> (:file opts) io/file .getName)})]
      (with-warnings (:warnings ast)
        (fn []
-         (let [programs (mapv gen (cons (dissoc ast :subprograms) (:subprograms ast)))]
+         (let [asts (cons (dissoc ast :subprograms) (:subprograms ast))
+               programs (mapv gen asts)
+               calls (set (for [x (tree-seq coll? seq asts)
+                                :when (and (map? x) (= :call (:op x)) (= :str (:t (:target x))))]
+                            (codegen/class-name (:v (:target x)))))]
            (when-let [dup (some (fn [[nm n]] (when (> n 1) nm)) (frequencies (map :class-name programs)))]
              (throw (ex-info (str "Program " dup " is defined more than once") {:type :semantic-error})))
-           (assoc (first programs) :warnings (:warnings ast) :programs programs)))))))
+           (assoc (first programs) :warnings (:warnings ast) :programs programs :calls calls)))))))
 
 (defn compile-file
   ([path] (compile-file path {}))
@@ -98,6 +102,54 @@
           (when-let [warn (:on-warnings opts)] (warn (:warnings compiled)))
           (some #(when (= class-name (.getName ^Class %)) %)
                 (if loader (load-classes compiled loader) (load-classes compiled))))))))
+
+(defn- runtime-entries
+  "[path bytes] for every class of jobol.rt, read from wherever the runtime was loaded (a directory or a jar)."
+  []
+  (let [src (io/file (.toURI (.getLocation (.getCodeSource (.getProtectionDomain Rt)))))]
+    (if (.isDirectory src)
+      (for [^java.io.File f (file-seq (io/file src "jobol" "rt"))
+            :when (str/ends-with? (.getName f) ".class")]
+        [(str "jobol/rt/" (.getName f)) (java.nio.file.Files/readAllBytes (.toPath f))])
+      (with-open [jar (java.util.jar.JarFile. src)]
+        (doall (for [^java.util.jar.JarEntry e (enumeration-seq (.entries jar))
+                     :when (and (str/starts-with? (.getName e) "jobol/rt/") (not (.isDirectory e)))]
+                 [(.getName e) (with-open [in (.getInputStream jar e)] (.readAllBytes in))]))))))
+
+(defn write-jar!
+  "Writes a runnable jar: the given compilations, every program they CALL by literal name that is found
+  as source in :call-paths (transitively), and the jobol runtime. Main-Class is the first program.
+  Returns {:file .. :programs [class names] :missing [CALLed names not found]}."
+  [compiled-list jar-path {:keys [call-paths on-warnings] :as opts}]
+  (let [warn (or on-warnings (constantly nil))
+        all (loop [queue (vec compiled-list), done []]
+              (if (empty? queue)
+                done
+                (let [have (set (mapcat #(map :class-name (programs-of %)) (concat done queue)))
+                      wanted (remove have (mapcat :calls queue))
+                      found (keep (fn [nm]
+                                    (when-let [f (first (source-candidates call-paths nm))]
+                                      (let [c (compile-file (str f) (dissoc opts :on-warnings :call-paths))]
+                                        (warn (:warnings c))
+                                        c)))
+                                  (distinct wanted))]
+                  (recur (vec found) (into done queue)))))
+        classes (mapcat programs-of all)
+        names (set (map :class-name classes))
+        manifest (doto (java.util.jar.Manifest.)
+                   (-> .getMainAttributes (.put java.util.jar.Attributes$Name/MANIFEST_VERSION "1.0"))
+                   (-> .getMainAttributes (.put java.util.jar.Attributes$Name/MAIN_CLASS (:class-name (first classes)))))
+        f (io/file jar-path)]
+    (io/make-parents f)
+    (with-open [out (java.util.jar.JarOutputStream. (io/output-stream f) manifest)]
+      (doseq [[path ^bytes bs] (concat (for [{:keys [class-name bytes]} classes] [(str class-name ".class") bytes])
+                                       (runtime-entries))]
+        (.putNextEntry out (java.util.jar.JarEntry. ^String path))
+        (.write out bs)
+        (.closeEntry out)))
+    {:file f
+     :programs (mapv :class-name classes)
+     :missing (vec (sort (remove names (mapcat :calls all))))}))
 
 (defn run-compiled [compiled]
   (.invoke (.getMethod (load-class compiled) "run" (make-array Class 0)) nil (object-array 0)))

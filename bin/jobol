@@ -1,0 +1,27 @@
+#!/bin/sh
+# jobol launcher. Finds jobol.jar in ../lib (release layout) or ../target (local build), relative to
+# this script, following symlinks so the script can be linked into a directory on PATH.
+# JAVA_HOME selects the JVM (Java 17 or newer); JAVA_OPTS adds JVM options.
+
+self="$0"
+while [ -h "$self" ]; do
+  link=$(ls -ld "$self" | sed 's/.* -> //')
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+home=$(cd "$(dirname "$self")/.." && pwd)
+
+for jar in "$home/lib/jobol.jar" "$home/target/jobol.jar"; do
+  [ -f "$jar" ] && break
+done
+if [ ! -f "$jar" ]; then
+  echo "jobol: jobol.jar not found in $home/lib or $home/target" >&2
+  exit 2
+fi
+
+if [ -n "$JAVA_HOME" ]; then java="$JAVA_HOME/bin/java"; else java=java; fi
+
+# shellcheck disable=SC2086
+exec "$java" $JAVA_OPTS -jar "$jar" "$@"

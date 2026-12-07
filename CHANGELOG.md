@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.1.0-rc1
+
+First release candidate.
+
+- **Compiler:** COBOL source to JVM classes. Fixed and free format, `COPY … REPLACING`, `REPLACE`. Data with `PIC` editing, `OCCURS` (with `DEPENDING ON`, keys and index names), `REDEFINES`, and `DISPLAY`, `COMP-3` and binary usages in their real byte layouts. Arithmetic, `IF`/`EVALUATE`, every `PERFORM` form, `SEARCH`/`SEARCH ALL`, `STRING`/`UNSTRING`/`INSPECT`, intrinsic functions. `CALL … USING` with `LINKAGE SECTION`. Sequential, relative and indexed files, `SORT`/`MERGE`, `DECLARATIVES`. `DISPLAY`/`ACCEPT … AT` screen I/O. See [docs/language.md](https://github.com/nvlass/jobol/blob/main/docs/language.md).
+- **CLI:** `jobol run | compile | parse | ast | expand | version`; `compile --jar` writes a runnable jar with the program, the programs it CALLs and the runtime.
+- **Clojure and Java API:** load programs, set and read fields by name, check input against field definitions, independent copies for concurrent use, virtual screens. See [docs/interop.md](https://github.com/nvlass/jobol/blob/main/docs/interop.md).
+- **Downloads:** `jobol-VERSION.tar.gz` / `.zip` (launcher and compiler, needs Java 17+), `jobol-VERSION.jar` (the compiler alone), `jobol-rt-VERSION.jar` (the runtime that compiled programs need, no dependencies).

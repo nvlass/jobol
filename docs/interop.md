@@ -3,13 +3,18 @@
 ## Command line
 
 ```sh
-clojure -M:jobol run file.cbl [more.cbl …] [-I copydir] [-L calldir]
-clojure -M:jobol compile file.cbl [more.cbl …] [-I copydir] [-d outdir]
-clojure -M:jobol parse | ast | expand file.cbl
+jobol run file.cbl [more.cbl …] [-I copydir] [-L calldir]
+jobol compile file.cbl [more.cbl …] [-I copydir] [-d outdir]
+jobol compile file.cbl [more.cbl …] [-I copydir] [-L calldir] --jar out.jar
+jobol parse | ast | expand file.cbl
+jobol version
 ```
 
+`jobol` is the launcher from a release (`bin/jobol`); from a source checkout, `clojure -M:jobol` does the same.
+
 - **`run`** compiles in memory and runs the first program of the first file. Further files are loaded first, so their programs can be CALLed. The exit status is the program's `RETURN-CODE`, as with a DOS program's `ERRORLEVEL`.
-- **`compile`** writes one `.class` per program. Run them with `java -cp target/classes:outdir PROGRAM` (or with `target/jobol.jar` from `clojure -X:build build/uber`). A compiled program's `main` also exits with `RETURN-CODE`.
+- **`compile`** writes one `.class` per program. Run them with the runtime on the classpath: `java -cp jobol-rt-VERSION.jar:outdir PROGRAM` (or `target/classes` in a source checkout). A compiled program's `main` also exits with `RETURN-CODE`.
+- **`compile --jar out.jar`** writes one runnable jar instead: the programs in the files given, every program they `CALL "NAME"` by literal name that is found as source on the call path (and the programs those call, and so on), and the runtime. `java -jar out.jar` runs the first program. Literal CALL targets that are not found are reported as a warning. Programs CALLed through a data item (`CALL WS-NAME`) cannot be seen at compile time; pass their files explicitly. Anything not in the jar must be on the classpath at run time.
 - **`-I dir`** adds a copybook directory (`COBCPY` is searched too). **`-L dir`** sets where `CALL` looks for source (default: the main file's directory).
 - **`parse`**, **`ast`** and **`expand`** print the parse tree, the AST, and the source after `COPY`/`REPLACE`.
 - **`-Djobol.screen=ansi|line`** overrides the terminal detection for screen I/O.

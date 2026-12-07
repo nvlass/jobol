@@ -755,3 +755,14 @@
                                         "    MOVE T TO C."))
                  (catch Exception e e))]
       (is (re-find #"OCCURS DEPENDING ON value 7 out of range 0..3 for E" (str (ex-message e) (some-> e ex-cause ex-message)))))))
+
+(deftest runnable-jar
+  (let [jar (temp-path ".jar")
+        {:keys [programs missing]} (c/write-jar! [(c/compile-file "examples/payroll.cbl")] jar
+                                                 {:call-paths ["examples"]})]
+    (is (= ["PAYROLL" "TAX_RATE" "NET_PAY"] programs) "NET-PAY found as examples/netpay.cbl")
+    (is (= ["NO_SUCH_PROGRAM"] missing))
+    (with-open [jf (java.util.jar.JarFile. ^String jar)]
+      (is (= "PAYROLL" (.getValue (.getMainAttributes (.getManifest jf)) "Main-Class")))
+      (is (some? (.getEntry jf "jobol/rt/Rt.class")))
+      (is (some? (.getEntry jf "NET_PAY.class"))))))

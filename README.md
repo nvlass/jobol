@@ -11,7 +11,19 @@ COBOL source ─► preprocess ─► instaparse ─► AST ─► data layout �
 
 Programs compile to ordinary JVM classes that run with only the small `jobol.rt` runtime on the classpath. From Clojure (or Java) you can load a program, set its fields by name, run it, and read the results back as data, which makes jobol a way to run, test and wrap legacy COBOL as well as a compiler.
 
-## Quick start
+## Install
+
+Download `jobol-VERSION.tar.gz` (or `.zip` on Windows) from [Releases](https://github.com/nvlass/jobol/releases), unpack it, and put its `bin/` on your `PATH`. It needs Java 17 or newer; `JAVA_HOME` picks the JVM.
+
+```sh
+jobol run hello.cbl                        # compile in memory and run
+jobol compile payroll.cbl --jar payroll.jar  # a runnable jar: the program, the programs it CALLs, the runtime
+java -jar payroll.jar                      # runs on any Java 17+, no jobol needed
+jobol compile hello.cbl -d out             # or plain .class files ...
+java -cp jobol-rt-VERSION.jar:out HELLO    # ... with the 50 KB runtime jar
+```
+
+## Quick start from source
 
 ```sh
 clojure -X:build build/javac                       # compile the Java runtime (once)
@@ -21,7 +33,11 @@ java -cp target/classes:out HELLO                  # plain JVM, no Clojure neede
 clojure -M:jobol run examples/payroll.cbl          # CALLs NET-PAY, compiled from netpay.cbl on demand
 clojure -M:jobol run examples/menu.cbl             # full-screen DISPLAY/ACCEPT AT, in a terminal
 clojure -M:test                                    # golden tests over examples/ plus unit tests
+clojure -X:build build/dist                        # target/dist/jobol-VERSION/ and the runtime jar
+bin/jobol run examples/hello.cbl                   # the launcher also finds target/jobol.jar
 ```
+
+Release builds are made on Java 17: AOT-compiled Clojure built on a newer JDK may not load on 17. Tagging `vVERSION` (matching `resources/jobol/version.txt`, with a `CHANGELOG.md` section) runs `.github/workflows/release.yml`, which tests, builds and publishes the GitHub release.
 
 From the REPL:
 

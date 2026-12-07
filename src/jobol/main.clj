@@ -13,16 +13,21 @@
 
 Commands:
   compile <files> [-d dir]  write a <PROGRAM-ID>.class per program into dir (default: .)
+  compile <files> --jar f   write a runnable jar: the programs, the programs they CALL (found as
+                            NAME.cbl in the -L directories) and the runtime; run it with java -jar f
   run <file> [more files]   compile in memory and run the first program; the exit status is its
                             RETURN-CODE. CALLed programs come from the files given, or are
                             compiled on first CALL from NAME.cbl in the -L directories
   parse <file>              print the raw parse tree
   ast <file>                print the jobol AST
   expand <file>             print the source after COPY expansion
+  version                   print the jobol version
 
 Options:
   -I dir                    copybook directory (repeatable; COBCPY is also searched)
   -L dir                    where CALL looks for NAME.cbl (repeatable; default: the main file's directory)")
+
+(defn- version [] (str/trim (slurp (io/resource "jobol/version.txt"))))
 
 (defn- print-warnings [warnings]
   (binding [*out* *err*]
@@ -43,6 +48,7 @@ Options:
       "-I" (recur more (update opts :copy-paths conj v))
       "-L" (recur more (update opts :call-paths conj v))
       "-d" (recur more (assoc opts :out-dir v))
+      "--jar" (recur more (assoc opts :jar v))
       (if (str/starts-with? k "-")
         (throw (ex-info (str "Unknown option " k) {:type :usage}))
         (recur (rest args) (update opts :files conj k))))))
@@ -56,9 +62,19 @@ Options:
 
 (defn- run-command [cmd file opts]
   (case cmd
-    "compile" (doseq [compiled (doall (compile-all file opts))
-                      f (c/write-class! compiled (:out-dir opts "."))]
-                (println "wrote" (str f)))
+    "compile" (if-let [jar (:jar opts)]
+                (let [dirs (if (seq (:call-paths opts)) (:call-paths opts) [(or (.getParent (io/file file)) ".")])
+                      {:keys [programs missing]} (c/write-jar! (doall (compile-all file opts)) jar
+                                                               {:copy-paths (:copy-paths opts) :call-paths dirs
+                                                                :on-warnings print-warnings})]
+                  (println "wrote" jar (str "(" (str/join ", " programs) ")"))
+                  (when (seq missing)
+                    (binding [*out* *err*]
+                      (println "warning: no source found for CALLed" (str/join ", " missing)
+                               "- they must be on the classpath when the jar runs"))))
+                (doseq [compiled (doall (compile-all file opts))
+                        f (c/write-class! compiled (:out-dir opts "."))]
+                  (println "wrote" (str f))))
     "run" (let [[main & more] (doall (compile-all file opts))
                 classes (mapcat c/load-classes (reverse more))
                 cls (c/load-class main)
@@ -90,6 +106,9 @@ Options:
 
 (defn -main [& args]
   (let [[cmd file & more] args]
+    (when (#{"version" "--version" "-v"} cmd)
+      (println "jobol" (version))
+      (System/exit 0))
     (when-not file
       (println usage)
       (System/exit 2))

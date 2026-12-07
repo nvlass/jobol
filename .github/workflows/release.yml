@@ -1,0 +1,62 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Java 17 on purpose: AOT-compiled Clojure built on a newer JDK can fail on 17.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: DeLaGuardo/setup-clojure@12.5
+        with:
+          cli: latest
+
+      - name: Tag matches resources/jobol/version.txt
+        run: |
+          v=$(cat resources/jobol/version.txt)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match version $v"
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: |
+          clojure -X:build build/javac
+          clojure -M:test
+
+      - name: Build
+        run: clojure -X:build build/dist
+
+      - name: Package
+        run: |
+          cd target/dist
+          tar czf "../jobol-$VERSION.tar.gz" "jobol-$VERSION"
+          zip -qr "../jobol-$VERSION.zip" "jobol-$VERSION"
+          cp ../jobol.jar "../jobol-$VERSION.jar"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=
+          case "$VERSION" in *-*) pre=--prerelease ;; esac
+          awk -v h="## $VERSION" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "no CHANGELOG.md section for $VERSION"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" $pre --title "jobol $VERSION" --notes-file notes.md \
+            "target/jobol-$VERSION.tar.gz" \
+            "target/jobol-$VERSION.zip" \
+            "target/jobol-$VERSION.jar" \
+            "target/jobol-rt-$VERSION.jar"
