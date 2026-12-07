@@ -1,0 +1,199 @@
+(ns jobol.ast
+  (:require [clojure.string :as str]
+            [instaparse.core :as insta]))
+
+(defn- fold-binary [x more ops]
+  (reduce (fn [l [op r]] {:t :bin :op (ops op) :l l :r r}) x (partition 2 more)))
+
+(defn- unquote-lit [s]
+  (let [q (subs s 0 1)]
+    (str/replace (subs s 1 (dec (count s))) (str q q) q)))
+
+(def ^:private figuratives
+  {"ZERO" :zero "ZEROS" :zero "ZEROES" :zero
+   "SPACE" :space "SPACES" :space
+   "HIGH-VALUE" :high "HIGH-VALUES" :high
+   "LOW-VALUE" :low "LOW-VALUES" :low
+   "QUOTE" :quote "QUOTES" :quote})
+
+(defn- single-or [tag xs]
+  (if (= 1 (count xs)) (first xs) {:t tag :cs (vec xs)}))
+
+(defn- split-targets [xs]
+  (let [[ops tgts] (split-with (complement :dst) xs)]
+    [(vec ops) (vec (remove :remainder tgts)) (some :remainder tgts)]))
+
+(defn- sum [ops]
+  (reduce (fn [l r] {:t :bin :op :add :l l :r r}) ops))
+
+(defn- assign [targets f]
+  {:op :compute :assigns (mapv (fn [t] (assoc t :expr (f (:dst t)))) targets)})
+
+(defn- bin [op l r] {:t :bin :op op :l l :r r})
+
+(defn- normalize-when-obj [subject obj]
+  (if (= subject :true)
+    (cond
+      (:t obj) obj
+      (and (= :ref (:t (:value obj))) (nil? (:thru obj))) {:t :cond-name :ref (:value obj)}
+      :else (throw (ex-info "EVALUATE TRUE: WHEN needs a condition" {:obj obj})))
+    (cond
+      (:value obj) obj
+      (= :cond-name (:t obj)) {:value (:ref obj)}
+      :else (throw (ex-info "EVALUATE: WHEN with a condition needs EVALUATE TRUE" {:obj obj})))))
+
+(def ^:private xf
+  {:WORD identity
+   :program (fn [& parts] (apply merge parts))
+   :id-division (fn [pid] {:program-id pid})
+   :program-id (fn [x] (if (map? x) (:v x) x))
+   :data-division (fn [& secs] {:data (vec (apply concat secs))})
+   :storage-section (fn [& entries] entries)
+   :data-entry (fn [level & xs]
+                 (let [[nm clauses] (if (string? (first xs)) [(first xs) (rest xs)] [nil xs])]
+                   (apply merge {:level level :name nm} clauses)))
+   :level parse-long
+   :picture (fn [p] {:pic p})
+   :pic-string identity
+   :value (fn [& items] {:values (vec items)})
+   :value-item (fn ([a] {:lo a}) ([a b] {:lo a :hi b}))
+   :occurs (fn [n] {:occurs n})
+   :integer parse-long
+   :redefines (fn [w] {:redefines w})
+   :usage (fn [k] {:usage k})
+   :usage-kind identity
+
+   :proc-division (fn [& xs]
+                    {:procedure {:leading (vec (apply concat (filter vector? xs)))
+                                 :paras (vec (filter :para xs))
+                                 :sections (vec (filter :section xs))}})
+   :section (fn [nm & xs]
+              {:section nm
+               :leading (vec (apply concat (filter vector? xs)))
+               :paras (vec (filter map? xs))})
+   :paragraph (fn [nm & sentences] {:para nm :stmts (vec (apply concat sentences))})
+   :sentence (fn [& stmts] (vec stmts))
+
+   :display (fn [& xs]
+              {:op :display
+               :items (vec (remove #{:no-advancing} xs))
+               :newline (not (some #{:no-advancing} xs))})
+   :no-advancing (constantly :no-advancing)
+   :accept (fn [r] {:op :accept :dst r})
+   :move (fn [src & dsts] {:op :move :src src :dsts (vec dsts)})
+   :initialize (fn [& refs] {:op :initialize :refs (vec refs)})
+   :set-true (fn [& refs] {:op :set-true :refs (vec refs)})
+   :set-to (fn [& xs] {:op :move :src (last xs) :dsts (vec (butlast xs))})
+
+   :target (fn ([r] {:dst r}) ([r _] {:dst r :rounded true}))
+   :rounded (constantly :rounded)
+   :remainder (fn [r] {:remainder r})
+   :add-to (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                        (assign tgts #(bin :add % (sum ops)))))
+   :add-giving (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                            (assign tgts (constantly (sum ops)))))
+   :sub-from (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                          (assign tgts #(bin :sub % (sum ops)))))
+   :sub-giving (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                            (assign tgts (constantly (bin :sub (peek ops) (sum (pop ops)))))))
+   :mul-by (fn [a & tgts] (assign tgts #(bin :mul % a)))
+   :mul-giving (fn [a b & tgts] (assign tgts (constantly (bin :mul a b))))
+   :div-into (fn [a & tgts] (assign tgts #(bin :div % a)))
+   :div-into-giving (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
+                                     (cond-> (assign tgts (constantly (bin :div b a)))
+                                       rem (assoc :remainder {:ref rem :dividend b :divisor a}))))
+   :div-by-giving (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
+                                   (cond-> (assign tgts (constantly (bin :div a b)))
+                                     rem (assoc :remainder {:ref rem :dividend a :divisor b}))))
+   :compute (fn [& xs] (let [e (last xs)] (assign (butlast xs) (constantly e))))
+
+   :if (fn ([c then] {:op :if :cond c :then then :else []})
+         ([c then else] {:op :if :cond c :then then :else else}))
+   :stmts (fn [& ss] (vec ss))
+
+   :evaluate (fn [subject & clauses]
+               {:op :evaluate
+                :subject subject
+                :whens (vec (for [c clauses :when (:objs c)]
+                              (update c :objs (fn [os] (mapv #(normalize-when-obj subject %) os)))))
+                :other (some :other clauses)})
+   :eval-subject identity
+   :eval-true (constantly :true)
+   :when (fn [& xs] {:objs (vec (butlast xs)) :body (last xs)})
+   :when-obj identity
+   :when-range (fn ([a] {:value a}) ([a b] {:value a :thru b}))
+   :when-other (fn [body] {:other body})
+
+   :perform identity
+   :perform-proc (fn [p & xs]
+                   {:op :perform :proc p :thru (first (filter string? xs)) :loop (first (filter map? xs))})
+   :perform-inline (fn [& xs]
+                     (let [[lp body] (if (:loop (first xs)) [(first xs) (rest xs)] [nil xs])]
+                       {:op :perform-inline :loop lp :body (vec body)}))
+   :proc-name identity
+   :times (fn [n] {:loop :times :n n})
+   :until (fn [& xs] {:loop :until :after (boolean (some :after xs)) :cond (last xs)})
+   :varying (fn [& xs]
+              (let [[tw [v from by c]] (if (contains? (first xs) :after) [(first xs) (rest xs)] [nil xs])]
+                {:loop :varying :after (boolean (:after tw)) :var v :from from :by by :cond c}))
+   :test-when (fn [s] {:after (= s "AFTER")})
+   :goto (fn [p] {:op :goto :proc p})
+   :stop-run (constantly {:op :stop})
+   :goback (constantly {:op :stop})
+   :exit-program (constantly {:op :stop})
+   :exit-perform (constantly {:op :exit-perform})
+   :exit-paragraph (constantly {:op :exit-paragraph})
+   :exit (constantly {:op :noop})
+   :continue (constantly {:op :noop})
+
+   :condition (fn [& cs] (single-or :or cs))
+   :and-cond (fn [& cs] (single-or :and cs))
+   :negation (fn [c] {:t :not :c c})
+   :relation (fn [l op r] {:t :rel :op op :l l :r r})
+   :eq (constantly :eq) :ne (constantly :ne) :gt (constantly :gt)
+   :lt (constantly :lt) :ge (constantly :ge) :le (constantly :le)
+   :class-cond (fn [r & xs] {:t :class :ref r :negated (boolean (some #{"NOT"} xs)) :class (keyword (str/lower-case (last xs)))})
+   :cond-name (fn [r] {:t :cond-name :ref r})
+
+   :arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
+   :add-op identity
+   :term (fn [x & more] (fold-binary x more {"*" :mul "/" :div}))
+   :mul-op identity
+   :power (fn [x & more] (reduce #(bin :pow %1 %2) x more))
+   :unary (fn ([p] p) ([s p] (if (= s "-") {:t :neg :e p} p)))
+   :sign identity
+
+   :string-lit (fn [s] {:t :str :v (unquote-lit s)})
+   :number-lit (fn [s] {:t :num :v s})
+   :figurative (fn [s] {:t :fig :v (figuratives s)})
+   :ref (fn [w & parts]
+          (reduce (fn [r p] (if-let [q (:qual p)] (update r :quals conj q) (merge r p)))
+                  {:t :ref :name w :quals []}
+                  parts))
+   :qualifier (fn [w] {:qual w})
+   :subscript (fn [& subs] {:subs (vec subs)})
+   :refmod (fn ([s] {:refmod [s nil]}) ([s l] {:refmod [s l]}))})
+
+(defn- line-index [^String text]
+  (long-array (cons 0 (keep-indexed (fn [i c] (when (= c \newline) (inc i))) text))))
+
+(defn- line-of [^longs starts ^String text idx]
+  ;; auto-whitespace puts the whitespace preceding a token inside the node's span
+  (let [idx (loop [i idx] (if (and (< i (count text)) (Character/isWhitespace (.charAt text i))) (recur (inc i)) i))
+        i (java.util.Arrays/binarySearch starts (long idx))]
+    (if (neg? i) (- (- i) 1) (inc i))))
+
+(defn build
+  "Transforms an instaparse tree into the jobol AST; statements carry :line."
+  [tree text]
+  (let [starts (line-index text)]
+    (letfn [(walk [node]
+              (if (vector? node)
+                (let [[tag & kids] node
+                      f (or (xf tag) (throw (ex-info (str "No AST transform for " tag) {:tag tag})))
+                      v (apply f (map walk kids))]
+                  (if (and (map? v) (:op v))
+                    (assoc v :line (line-of starts text (first (insta/span node))))
+                    v))
+                node))]
+      (walk tree))))

@@ -1,0 +1,157 @@
+(ns jobol.data
+  (:require [clojure.string :as str])
+  (:import [jobol.rt Rt]))
+
+(defn- fail [msg data] (throw (ex-info msg (assoc data :type :semantic-error))))
+
+(defn expand-pic [pic]
+  (str/replace pic #"(.)\((\d+)\)" (fn [[_ c n]] (apply str (repeat (parse-long n) c)))))
+
+(defn classify-pic [pic]
+  (let [p (expand-pic pic)]
+    (cond
+      (and (re-matches #"S?9*(V9*)?" p) (str/includes? p "9"))
+      (let [[int-part frac] (str/split (str/replace p "S" "") #"V" 2)]
+        {:kind :numeric
+         :signed (str/starts-with? p "S")
+         :scale (count frac)
+         :size (+ (count int-part) (count frac))})
+
+      (re-matches #"[XA9]+" p)
+      {:kind :alnum :size (count p)}
+
+      (re-matches #"(?:[9ZV.,$+\-*B0/]|CR|DB)+" p)
+      {:kind :edited :mask p :size (count (str/replace p #"[VSP]" ""))}
+
+      :else (fail (str "Unsupported PICTURE " pic) {:pic pic}))))
+
+(defn- link
+  "Turns the flat level-numbered entry list into a vector of nodes with :parent/:children; node 0 is the root."
+  [entries]
+  (let [nodes (reduce
+               (fn [{:keys [nodes stack]} e]
+                 (case (long (:level e))
+                   88 {:nodes (update-in nodes [(peek stack) :conds] (fnil conj []) e) :stack stack}
+                   66 (fail "Level 66 RENAMES is not supported yet" {:entry e})
+                   (let [lvl (if (= 77 (:level e)) 1 (:level e))
+                         stack (loop [s stack]
+                                 (if (>= (:level (nodes (peek s))) lvl) (recur (pop s)) s))
+                         id (count nodes)]
+                     {:nodes (conj nodes (assoc e :id id :level lvl :parent (peek stack)))
+                      :stack (conj stack id)})))
+               {:nodes [{:id 0 :level 0}] :stack [0]}
+               entries)
+        nodes (:nodes nodes)]
+    (reduce (fn [ns n] (if-let [p (:parent n)] (update-in ns [p :children] (fnil conj []) (:id n)) ns))
+            nodes nodes)))
+
+(defn- sibling-offset [nodes siblings name]
+  (or (some #(when (= name (:name (nodes %))) (:offset (nodes %))) siblings)
+      (fail (str "REDEFINES target " name " not found") {:name name})))
+
+(defn- layout [nodes id offset]
+  (let [n (nodes id)
+        kids (:children n)]
+    (if (or (seq kids) (zero? id))
+      (do (when (:pic n) (fail (str "Group item " (:name n) " cannot have a PICTURE") {:name (:name n)}))
+          (loop [[k & ks] kids, nodes nodes, cur offset, done []]
+            (if (nil? k)
+              (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
+              (let [kn (nodes k)
+                    start (if-let [r (:redefines kn)] (sibling-offset nodes done r) cur)
+                    nodes (layout nodes k start)
+                    end (+ start (* (:size (nodes k)) (or (:occurs kn) 1)))]
+                (recur ks nodes (max cur end) (conj done k))))))
+      (if (:pic n)
+        (update nodes id merge (classify-pic (:pic n)) {:offset offset})
+        (fail (str "Elementary item " (:name n) " needs a PICTURE") {:name (:name n)})))))
+
+(defn- add-dims [nodes id dims]
+  (let [n (nodes id)
+        dims (if-let [c (:occurs n)] (conj dims {:count c :stride (:size n) :name (:name n)}) dims)
+        nodes (assoc-in nodes [id :dims] dims)]
+    (reduce #(add-dims %1 %2 dims) nodes (:children n))))
+
+(defn- ancestors-of [nodes id]
+  (->> (iterate #(:parent (nodes %)) (:parent (nodes id)))
+       (take-while some?)
+       (keep #(:name (nodes %)))))
+
+(defn analyze
+  "Lays out WORKING-STORAGE. Returns {:nodes [...] :size n :by-name {...} :conds {...}}."
+  [entries]
+  (let [nodes (-> (link entries) (layout 0 0) (add-dims 0 []))
+        named (filter :name (rest nodes))]
+    {:nodes nodes
+     :size (:size (nodes 0) 0)
+     :by-name (group-by :name (map #(assoc % :path (ancestors-of nodes (:id %))) named))
+     :conds (group-by :name (for [n nodes, c (:conds n)]
+                              (assoc c :parent (:id n) :path (cons (:name n) (ancestors-of nodes (:id n))))))}))
+
+(defn- qualifies? [path quals]
+  (loop [path path, quals quals]
+    (cond (empty? quals) true
+          (empty? path) false
+          (= (first path) (first quals)) (recur (rest path) (rest quals))
+          :else (recur (rest path) quals))))
+
+(defn- pick [candidates {:keys [name quals]} what]
+  (let [hits (filter #(qualifies? (:path %) quals) candidates)]
+    (case (count hits)
+      0 nil
+      1 (first hits)
+      (fail (str "Ambiguous reference to " what " " name " (qualify it with OF)") {:name name}))))
+
+(defn resolve-data [{:keys [by-name nodes]} ref]
+  (if-let [id (:node ref)]
+    (nodes id)
+    (if-let [hit (pick (by-name (:name ref)) ref "data item")]
+      (nodes (:id hit))
+      (fail (str "Undefined data item " (:name ref)) {:name (:name ref)}))))
+
+(defn resolve-cond [{:keys [conds]} ref]
+  (pick (conds (:name ref)) ref "condition"))
+
+(def fig-byte {:zero 48 :space 32 :high 255 :low 0 :quote 34})
+
+(defn- write-literal! [^bytes bs n off lit]
+  (let [size (int (:size n))]
+    (case (:t lit)
+      :fig (if (and (= :zero (:v lit)) (= :edited (:kind n)))
+             (Rt/setEdited bs off size BigDecimal/ZERO ^String (:mask n))
+             (Rt/fill bs off size (int (fig-byte (:v lit)))))
+      :num (case (:kind n)
+             :numeric (Rt/setNum bs off size (BigDecimal. ^String (:v lit)) (int (:scale n)) (boolean (:signed n)) false)
+             :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:mask n))
+             (Rt/setStr bs off size ^String (:v lit)))
+      :str (if (= :numeric (:kind n))
+             (fail (str "Alphanumeric VALUE for numeric item " (:name n)) {:name (:name n)})
+             (Rt/setStr bs off size ^String (:v lit))))))
+
+(defn- init-node! [bs nodes id base values?]
+  (let [n (nodes id)]
+    (if (seq (:children n))
+      (do (doseq [k (:children n)
+                  :let [kn (nodes k)]
+                  :when (not (:redefines kn))
+                  i (range (or (:occurs kn) 1))]
+            (init-node! bs nodes k (+ base (- (:offset kn) (:offset n)) (* i (:size kn))) values?))
+          (when-let [v (and values? (first (:values n)))]
+            (write-literal! bs n base (:lo v))))
+      (do (write-literal! bs n base (if (= :alnum (:kind n)) {:t :fig :v :space} {:t :fig :v :zero}))
+          (when-let [v (and values? (first (:values n)))]
+            (write-literal! bs n base (:lo v)))))))
+
+(defn initial-image
+  "Initial bytes for the whole storage area, applying VALUE clauses."
+  ^bytes [{:keys [nodes size]}]
+  (let [bs (byte-array size)]
+    (init-node! bs nodes 0 0 true)
+    bs))
+
+(defn initialize-template
+  "Bytes INITIALIZE writes into one occurrence of a node: zeros for numerics, spaces otherwise."
+  ^bytes [{:keys [nodes]} id]
+  (let [bs (byte-array (:size (nodes id)))]
+    (init-node! bs nodes id 0 false)
+    bs))

@@ -1,0 +1,13 @@
+{:paths ["src" "resources" "target/classes"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.6"}
+        instaparse/instaparse {:mvn/version "1.4.10"}
+        org.ow2.asm/asm {:mvn/version "9.9.1"}}
+ :aliases
+ {:build {:extra-deps {io.github.clojure/tools.build {:mvn/version "0.10.11"}}
+          :extra-paths ["."]}
+  :jobol {:main-opts ["-m" "jobol.main"]}
+  :test {:extra-paths ["test"]
+         :extra-deps {io.github.cognitect-labs/test-runner
+                      {:git/url "https://github.com/cognitect-labs/test-runner"
+                       :sha "dfb30dd6605cb6c0efc275e1df1736f6e90d4d73"}}
+         :main-opts ["-m" "cognitect.test-runner"]}}}
