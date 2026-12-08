@@ -141,8 +141,12 @@
       (str/split-lines s)
       (map #(apply str %) (partition-all 120 s)))))
 
-(defn- summary-count [lines re]
-  (some #(when-let [[_ n] (re-find re %)] (if (= "NO" n) 0 (parse-long n))) lines))
+(defn- summary-count
+  "A summary count; the report's records may be longer than 120 bytes, so it is also looked for in
+  the report as one string."
+  [lines re]
+  (some #(when-let [[_ n] (re-find re %)] (if (= "NO" n) 0 (parse-long n)))
+        (concat lines [(str/join lines)])))
 
 (defn- parse-report
   "Counts from the summary at the end of the report; a program that stopped before it is counted
@@ -209,6 +213,8 @@
 (defn- run-module [module programs compiled classpath]
   (let [dir (module-dir module)
         cp (str classpath File/pathSeparator (io/file dir "classes"))]
+    ;; Files from an earlier run would break tests of OPTIONAL files that should not exist yet.
+    (doseq [^File f (.listFiles dir) :when (.isFile f)] (.delete f))
     (vec (for [m programs
                :let [r (compiled (:name m))
                      data (io/file root "data" (:name m))]]

@@ -123,12 +123,18 @@
                                             {:level 1 :name nm :pic "S9(9)" :usage "COMP-5" :index true
                                              :values [{:lo {:t :num :v "1"}}]})))
                        :fds (mapv :fd fds)
+                       :varying (into {} (for [f fds :when (:varying f)] [(:fd f) (:varying f)]))
                        :sds (set (map :fd (filter :sd fds)))}))
    :file-section (fn [& fds] {:fds fds})
-   :fd (fn [nm & entries]
-         {:fd nm :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)})
-   :sd (fn [nm & entries]
-         {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)})
+   :fd (fn [nm & xs]
+         (let [[clauses entries] (split-with :varying xs)]
+           (apply merge {:fd nm :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
+   :sd (fn [nm & xs]
+         (let [[clauses entries] (split-with :varying xs)]
+           (apply merge {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
+   :record-varying (fn [& xs] {:varying (apply merge {} xs)})
+   :varying-from (fn [n] {:min n})
+   :varying-to (fn [n] {:max n})
    :storage-section (fn [& entries] entries)
    :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) entries))
    :data-entry (fn [level & xs]
@@ -151,6 +157,7 @@
    :sign-clause (fn [pos & sep] {:sign {:leading (= pos "LEADING") :separate (boolean (seq sep))}})
    :separate (constantly true)
    :sync (constantly {})
+   :external (constantly {:external true})
    :justified (constantly {:justified true})
    :blank-zero (constantly {:blank-when-zero true})
    :usage (fn [k] (if (= k "INDEX") {:usage "COMP-5" :pic "S9(9)" :index true} {:usage k}))

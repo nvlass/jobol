@@ -26,6 +26,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **`SIGN [IS] LEADING | TRAILING [SEPARATE [CHARACTER]]`** on a signed `DISPLAY` item, or on a group to apply to the items in it. Without `SEPARATE`, the sign is overpunched on the first or last digit; with it, it takes a byte of its own holding `+` or `-`.
 - **`JUSTIFIED RIGHT`:** a value moved into the item is aligned to the right, losing its leftmost characters when too long. Not applied to reference-modified receivers.
 - **`BLANK WHEN ZERO`** on numeric `DISPLAY` and numeric-edited items: storing zero fills the item with spaces.
+- **`IS EXTERNAL`** on a 01 record in `WORKING-STORAGE`: every program in the run that declares a record by that name shares one copy of it, without passing it on `CALL`. It starts out as spaces; the record must have the same length everywhere.
 - **`SYNCHRONIZED [LEFT | RIGHT]`** is accepted and has no effect: items are never aligned with slack bytes.
 - **`VALUE`** (literals and figurative constants), **`REDEFINES`**, **`FILLER`**.
 - **`OCCURS n [TIMES]`** (nested), **`OCCURS m TO n [TIMES] DEPENDING ON item`**, with **`ASCENDING | DESCENDING KEY IS name …`** (for `SEARCH ALL`) and **`INDEXED BY name …`**.
@@ -85,7 +86,9 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **`SELECT [OPTIONAL] file ASSIGN TO`** a literal path, a data item holding the path, or an external name looked up as environment variable `DD_name`, `dd_name` or `name`.
 - **`ORGANIZATION`:** `LINE SEQUENTIAL` (text lines), `[RECORD] SEQUENTIAL` (fixed-length records), `RELATIVE`, `INDEXED`. **`ACCESS MODE`:** `SEQUENTIAL`, `RANDOM`, `DYNAMIC`. **Keys:** `RECORD KEY`, `ALTERNATE RECORD KEY [WITH DUPLICATES]`, `RELATIVE KEY`. **`FILE STATUS`**.
 - **`FD`** with several record descriptions (they share one record area).
-- **Statements:** `OPEN INPUT | OUTPUT | EXTEND | I-O`, `READ [NEXT] [INTO] [KEY IS]`, `WRITE [FROM] [BEFORE|AFTER ADVANCING n LINES | PAGE]`, `REWRITE`, `DELETE`, `START KEY = | > | >=`, `CLOSE`, with `AT END` / `INVALID KEY` and their `NOT` forms.
+- **`RECORD IS VARYING [IN SIZE] [[FROM] min] [TO max] [CHARACTERS] [DEPENDING ON item]`:** each record keeps its own length. `WRITE` and `REWRITE` use the `DEPENDING ON` item's value as the length, or else the size of the record description named; `READ` sets the `DEPENDING ON` item to the length of the record read. A length outside `min`…`max` is status `44`, and a sequential `REWRITE` must keep the length. Such a file stores a 4-byte length before each record, so it cannot be read as a plain fixed-length file.
+- **Statements:** `OPEN INPUT | OUTPUT | EXTEND | I-O`, `READ [NEXT] [INTO] [KEY IS]`, `WRITE [FROM] [BEFORE|AFTER ADVANCING n LINES | PAGE]`, `REWRITE`, `DELETE`, `START KEY [IS] = | > | >= | NOT <`, `CLOSE`, with `AT END` / `INVALID KEY` and their `NOT` forms.
+- **`START` on an indexed file** names the record key, an alternate key, or any item that begins where one of them begins and is not longer, such as its first field. Then only that many leading bytes of the key are compared (a partial key): `MOVE "B" TO K1 START F KEY = K1` finds the first key starting with `B`.
 - **Errors:** every operation sets the standard two-digit status (`00`, `10`, `22`, `23`, `35` …). If a statement has no `AT END`/`INVALID KEY` for it, an applicable `USE AFTER ERROR PROCEDURE ON file | INPUT | OUTPUT | I-O | EXTEND` declarative runs; if there is none and no `FILE STATUS` either, the run stops with an error.
 - **Sorting:** `SD` files; `SORT file ON ASCENDING|DESCENDING KEY … [WITH DUPLICATES IN ORDER] USING … | INPUT PROCEDURE … GIVING … | OUTPUT PROCEDURE …`; `MERGE`; `RELEASE [FROM]`; `RETURN [INTO] AT END`. Numeric keys compare by value, others byte by byte; equal keys keep their input order.
 - Relative and indexed files use jobol's own on-disk format (fixed slots); they are not compatible with files written by other COBOL systems.
@@ -102,18 +105,18 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 | Missing | Notes |
 |---|---|
 | `OCCURS DEPENDING ON` that is not last in its record, or inside another `OCCURS` | IBM's "complex ODO" |
-| Variable-length records in `RECORD SEQUENTIAL`, `RELATIVE` and `INDEXED` files | They are written at the maximum length |
+| Variable-length records without `RECORD IS VARYING` | A record shorter than the file's largest is written at the full length |
 | Condition names on keys in a `SEARCH ALL … WHEN` | Write `KEY(IDX) = value` instead |
 | `PERFORM … VARYING … AFTER …` | Nest inline `PERFORM VARYING`s instead |
 | `GO TO … DEPENDING ON`, `ALTER`, `ENTRY` | |
 | `EVALUATE … ALSO` | |
 | `CORRESPONDING` (`MOVE`, `ADD`, `SUBTRACT`) | |
-| `RECORD IS VARYING`, `RECORD DELIMITER`, `PADDING`, `LINAGE`, `CODE-SET`, `RESERVE`, `CLOSE … WITH LOCK` | |
+| `RECORD DELIMITER`, `PADDING`, `LINAGE`, `CODE-SET`, `RESERVE`, `CLOSE … WITH LOCK` | |
 | Level 66 `RENAMES` | |
 | `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
-| `GLOBAL` and `EXTERNAL` data, `COMMON` and `IS INITIAL` programs | |
+| `GLOBAL` data and files, `EXTERNAL` files, `COMMON` and `IS INITIAL` programs | |
 | `COMP-1`, `COMP-2` | Floating point |
 | `EXEC SQL`, `EXEC CICS` | Database and transaction-monitor code needs a different approach entirely |
 | Report Writer (`RD`, `GENERATE`) | |

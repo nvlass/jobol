@@ -43,8 +43,11 @@ file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 data-division = <'DATA' 'DIVISION' '.'> file-section? (storage-section | linkage-section)*
 file-section = <'FILE' 'SECTION' '.'> (fd | sd)*
-fd = <'FD'> WORD <fd-clause>* <'.'> data-entry*
-sd = <'SD'> WORD <fd-clause>* <'.'> data-entry*
+fd = <'FD'> WORD (record-varying | <fd-clause>)* <'.'> data-entry*
+sd = <'SD'> WORD (record-varying | <fd-clause>)* <'.'> data-entry*
+record-varying = <'RECORD' 'IS'? 'VARYING' 'IN'? 'SIZE'?> varying-from? varying-to? <'CHARACTERS'?> depending?
+varying-from = <'FROM'?> integer
+varying-to = <'TO'> integer
 fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
           | 'BLOCK' 'CONTAINS'? integer ('TO' integer)? ('RECORDS' | 'CHARACTERS')?
           | 'LABEL' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? ('STANDARD' | 'OMITTED')
@@ -55,7 +58,7 @@ linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
 data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
-<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero
+<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external
 
 picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
 pic-string = #'(?:[ABSXVPZ$*+\-,/0-9]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
@@ -69,6 +72,7 @@ indexed-by = <'INDEXED' 'BY'?> WORD+
 redefines = <'REDEFINES'> WORD
 sign-clause = <('SIGN' 'IS'?)?> ('LEADING' | 'TRAILING') separate?
 separate = <'SEPARATE' 'CHARACTER'?>
+external = <'IS'? 'EXTERNAL'>
 sync = <('SYNCHRONIZED' | 'SYNC') ('LEFT' | 'RIGHT')?>
 justified = <('JUSTIFIED' | 'JUST') 'RIGHT'?>
 blank-zero = <'BLANK' 'WHEN'? ('ZERO' | 'ZEROS' | 'ZEROES')>
@@ -180,7 +184,7 @@ write = <'WRITE'> ref (<'FROM'> operand)? advancing?
 rewrite = <'REWRITE'> ref (<'FROM'> operand)? (key-handlers (<'END-REWRITE'> | cond-end) | <'END-REWRITE'?>)
 delete = <'DELETE'> WORD <'RECORD'?> (key-handlers (<'END-DELETE'> | cond-end) | <'END-DELETE'?>)
 start = <'START'> WORD start-key? (key-handlers (<'END-START'> | cond-end) | <'END-START'?>)
-start-key = <'KEY'> rel-op ref
+start-key = <'KEY' 'IS'?> rel-op ref
 advancing = ('BEFORE' | 'AFTER') <'ADVANCING'?> (operand <('LINE' | 'LINES')?> | page)
 page = <'PAGE'>
 
