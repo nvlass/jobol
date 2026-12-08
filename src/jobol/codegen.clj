@@ -80,12 +80,22 @@
   "Intrinsic functions by argument and result type."
   {"INTEGER" :num-num "INTEGER-PART" :num-num "ABS" :num-num "MOD" :num-num "REM" :num-num
    "SQRT" :num-num "MAX" :num-num "MIN" :num-num "SUM" :num-num
+   "MEAN" :num-num "MEDIAN" :num-num "MIDRANGE" :num-num "RANGE" :num-num "VARIANCE" :num-num
+   "STANDARD-DEVIATION" :num-num "ORD-MAX" :num-num "ORD-MIN" :num-num
    "LENGTH" :str-num "NUMVAL" :str-num "NUMVAL-C" :str-num "ORD" :str-num
    "UPPER-CASE" :str-str "LOWER-CASE" :str-str "TRIM" :str-str "REVERSE" :str-str "CHAR" :str-str
    "CONCATENATE" :str-str "CURRENT-DATE" :str-str})
 
+(declare kind)
+
+(def ^:private alnum-kinds
+  "Functions that compare alphanumeric arguments when the first argument is alphanumeric."
+  {"MAX" :str-str "MIN" :str-str "ORD-MAX" :str-num "ORD-MIN" :str-num})
+
 (defn- fn-kind [ctx e]
-  (or (fn-kinds (:name e)) (throw (ex-info (str "FUNCTION " (:name e) " is not supported")
+  (or (when-let [k (alnum-kinds (:name e))]
+        (when (some-> (first (:args e)) (->> (kind ctx)) #{:alnum :group}) k))
+      (fn-kinds (:name e)) (throw (ex-info (str "FUNCTION " (:name e) " is not supported")
                                            {:type :semantic-error :origin (:origin ctx)}))))
 
 (defn- field-kind [n ref] (if (:refmod ref) :alnum (:kind n)))
@@ -141,6 +151,8 @@
         subs (:subs ref)]
     (when (not= (count dims) (count subs))
       (fail ctx (str (:name ref) " needs " (count dims) " subscript(s), got " (count subs))))
+    (when (some #(= :all (:t %)) subs)
+      (fail ctx (str (:name ref) "(ALL): ALL subscripts are only allowed in function arguments")))
     (push-base ctx n)
     (doseq [[d s] (map vector dims subs)]
       (emit-num ctx s)
@@ -253,10 +265,32 @@
     (emit x)
     (insn ctx Opcodes/AASTORE)))
 
+(def ^:private max-all-elements 4096)
+
+(defn- expand-all
+  "A function argument with ALL subscripts stands for every element of its table, in storage order:
+  X(ALL, 2) is X(1, 2) X(2, 2) …"
+  [ctx arg]
+  (if-not (and (= :ref (:t arg)) (some #(= :all (:t %)) (:subs arg)))
+    [arg]
+    (let [dims (:dims (data/resolve-data (:data ctx) arg))
+          _ (when (not= (count dims) (count (:subs arg)))
+              (fail ctx (str (:name arg) " needs " (count dims) " subscript(s), got " (count (:subs arg)))))
+          choices (map (fn [d s]
+                         (cond (not= :all (:t s)) [s]
+                               (:depending d) (fail ctx (str (:name arg) "(ALL): ALL over an OCCURS DEPENDING ON table is not supported yet"))
+                               :else (map #(hash-map :t :num :v (str %)) (range 1 (inc (:count d))))))
+                       dims (:subs arg))
+          combos (reduce (fn [acc c] (for [xs acc x c] (conj xs x))) [[]] choices)]
+      (when (> (count combos) max-all-elements)
+        (fail ctx (str (:name arg) "(ALL) has " (count combos) " elements; at most " max-all-elements " are supported")))
+      (map #(assoc arg :subs %) combos))))
+
 (defn- emit-fn
   "Pushes a function's result: a BigDecimal for numeric functions, a String otherwise."
-  [ctx {:keys [name args] :as e}]
-  (let [k (fn-kind ctx e)
+  [ctx e]
+  (let [{:keys [name args] :as e} (update e :args #(vec (mapcat (partial expand-all ctx) %)))
+        k (fn-kind ctx e)
         single-ref (and (= 1 (count args)) (= :ref (:t (first args))) (not (:refmod (first args)))
                         (data/resolve-data (:data ctx) (first args)))]
     (if (and (= name "LENGTH") single-ref (not (:odo single-ref)))

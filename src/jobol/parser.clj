@@ -22,7 +22,8 @@
 (def parser
   (delay
     (insta/parser (:grammar @grammar)
-                  :auto-whitespace (insta/parser "ws = #'[\\s,;]+'"))))
+                  ;; A comma before "(" separates (FUNCTION MAX(B, (C + 1))), so it is not whitespace there.
+                  :auto-whitespace (insta/parser "ws = #'(?:[\\s;]++|,(?!\\s*\\())++'"))))
 
 (def ^:private regex-descriptions
   {:WORD "a name" :string-lit "a literal" :number-lit "a number" :integer "an integer"

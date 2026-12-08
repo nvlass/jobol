@@ -681,12 +681,47 @@ public final class Rt {
             case "MAX": { BigDecimal r = a[0]; for (BigDecimal x : a) if (x.compareTo(r) > 0) r = x; return r; }
             case "MIN": { BigDecimal r = a[0]; for (BigDecimal x : a) if (x.compareTo(r) < 0) r = x; return r; }
             case "SUM": { BigDecimal r = BigDecimal.ZERO; for (BigDecimal x : a) r = r.add(x); return r; }
+            case "MEAN": return mean(a);
+            case "MEDIAN": {
+                BigDecimal[] s = a.clone();
+                Arrays.sort(s);
+                int m = s.length / 2;
+                return s.length % 2 == 1 ? s[m] : s[m - 1].add(s[m]).divide(BigDecimal.valueOf(2));
+            }
+            case "MIDRANGE": return numFn("MAX", a).add(numFn("MIN", a)).divide(BigDecimal.valueOf(2));
+            case "RANGE": return numFn("MAX", a).subtract(numFn("MIN", a));
+            case "VARIANCE": return variance(a);
+            case "STANDARD-DEVIATION": return variance(a).sqrt(MathContext.DECIMAL128);
+            case "ORD-MAX": { int r = 0; for (int i = 1; i < a.length; i++) if (a[i].compareTo(a[r]) > 0) r = i; return BigDecimal.valueOf(r + 1); }
+            case "ORD-MIN": { int r = 0; for (int i = 1; i < a.length; i++) if (a[i].compareTo(a[r]) < 0) r = i; return BigDecimal.valueOf(r + 1); }
             default: throw new IllegalArgumentException("FUNCTION " + name);
         }
     }
 
+    private static BigDecimal mean(BigDecimal[] a) {
+        BigDecimal s = BigDecimal.ZERO;
+        for (BigDecimal x : a) s = s.add(x);
+        return s.divide(BigDecimal.valueOf(a.length), MathContext.DECIMAL128);
+    }
+
+    // The population variance: the mean of the squared deviations from the mean.
+    private static BigDecimal variance(BigDecimal[] a) {
+        BigDecimal m = mean(a), s = BigDecimal.ZERO;
+        for (BigDecimal x : a) { BigDecimal d = x.subtract(m); s = s.add(d.multiply(d)); }
+        return s.divide(BigDecimal.valueOf(a.length), MathContext.DECIMAL128);
+    }
+
+    // The 1-based position of the first largest (sign 1) or smallest (sign -1) argument.
+    private static int ordStr(String[] a, int sign) {
+        int r = 0;
+        for (int i = 1; i < a.length; i++) if (Integer.signum(cmpStr(a[i], a[r])) == sign) r = i;
+        return r;
+    }
+
     public static BigDecimal strNumFn(String name, String[] a) {
         switch (name) {
+            case "ORD-MAX": return BigDecimal.valueOf(ordStr(a, 1) + 1);
+            case "ORD-MIN": return BigDecimal.valueOf(ordStr(a, -1) + 1);
             case "LENGTH": return BigDecimal.valueOf(a[0].length());
             case "NUMVAL": case "NUMVAL-C": return numval(a[0]);
             case "ORD": return BigDecimal.valueOf((a[0].isEmpty() ? 0 : a[0].charAt(0) & 0xFF) + 1);
@@ -720,6 +755,8 @@ public final class Rt {
                 return a[0].strip();
             case "CHAR": return String.valueOf((char) (strToNum(a[0]).intValue() - 1));
             case "CONCATENATE": return String.join("", a);
+            case "MAX": return a[ordStr(a, 1)];
+            case "MIN": return a[ordStr(a, -1)];
             case "CURRENT-DATE": {
                 java.time.ZonedDateTime t = java.time.ZonedDateTime.now();
                 int offMin = t.getOffset().getTotalSeconds() / 60;

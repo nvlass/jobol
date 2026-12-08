@@ -786,7 +786,7 @@
                                   "    DISPLAY U \"|\" L \"|\" V \"|\" WITH NO ADVANCING"
                                   "    IF FUNCTION REVERSE(U) = \"OLLEH\" DISPLAY \"Y\" ELSE DISPLAY \"N\" END-IF.")))))
   (testing "a ( after a function name opens its arguments; -5 in the arguments is a literal"
-    (is (= "gizzard   |-01|+01|+02|20\n"
+    (is (= "gizzard   |-01|+01|+02|+07|20\n"
            (run-src (free-program ["01 S PIC X(10)." "01 N PIC S99." "01 A PIC 99 VALUE 12."]
                                   "    MOVE FUNCTION LOWER-CASE(\"A\") TO S"
                                   "    MOVE FUNCTION LOWER-CASE(FUNCTION LOWER-CASE(\"giZZard\")) TO S"
@@ -794,7 +794,35 @@
                                   "    COMPUTE N = FUNCTION MOD(-11, -5) DISPLAY N \"|\" WITH NO ADVANCING"
                                   "    COMPUTE N = FUNCTION MOD(A - 5, 3) DISPLAY N \"|\" WITH NO ADVANCING"
                                   "    COMPUTE N = FUNCTION ORD(FUNCTION CHAR(2)) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION MAX(A - 5, (A + 1) / 13) DISPLAY N \"|\" WITH NO ADVANCING"
                                   "    DISPLAY FUNCTION CURRENT-DATE(1:2).")))))
+  (testing "ALL subscripts in function arguments, and the statistical functions"
+    (is (= ["9" "0" "25" "5" "4" "4.5" "9" "2" "5" "9.2" "3.03315" "40" "45" "C" "A"]
+           (-> (run-src (free-program ["01 ARR VALUE \"40597\"." "   02 IND PIC 9 OCCURS 5."
+                                       "01 GRID VALUE \"123456789\"." "   02 ROW OCCURS 3." "      03 CELL PIC 9 OCCURS 3."
+                                       "01 LETTERS VALUE \"BCA\"." "   02 LETTER PIC X OCCURS 3."]
+                                      "    DISPLAY FUNCTION MAX(IND(ALL))"
+                                      "    DISPLAY FUNCTION MIN(IND(ALL))"
+                                      "    DISPLAY FUNCTION SUM(IND(ALL))"
+                                      "    DISPLAY FUNCTION MEAN(IND(ALL))"
+                                      "    DISPLAY FUNCTION ORD-MAX(IND(ALL))"
+                                      "    DISPLAY FUNCTION MIDRANGE(IND(ALL))"
+                                      "    DISPLAY FUNCTION RANGE(IND(ALL))"
+                                      "    DISPLAY FUNCTION ORD-MIN(IND(ALL))"
+                                      "    DISPLAY FUNCTION MEDIAN(IND(ALL))"
+                                      "    DISPLAY FUNCTION VARIANCE(IND(ALL))"
+                                      "    DISPLAY FUNCTION STANDARD-DEVIATION(IND(ALL))(1:7)"
+                                      "    DISPLAY FUNCTION SUM(CELL(ALL, 2) CELL(3, ALL) CELL(1, 1))"
+                                      "    DISPLAY FUNCTION SUM(CELL(ALL, ALL))"
+                                      "    DISPLAY FUNCTION MAX(LETTER(ALL))"
+                                      "    DISPLAY FUNCTION MIN(LETTER(ALL))."))
+               str/split-lines))))
+  (testing "ALL subscripts are only allowed in function arguments"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"only allowed in function arguments"
+                          (c/compile-source (free-program ["01 T." "   02 E PIC 9 OCCURS 3."] "    DISPLAY E(ALL)."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"OCCURS DEPENDING ON"
+                          (c/compile-source (free-program ["01 K PIC 9 VALUE 2." "01 T." "   02 E PIC 9 OCCURS 1 TO 3 DEPENDING ON K."]
+                                                          "    DISPLAY FUNCTION SUM(E(ALL)).")))))
   (testing "unknown functions are compile errors"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"FUNCTION FROB is not supported"
                           (c/compile-source (free-program ["01 X PIC 9."] "    COMPUTE X = FUNCTION FROB(1).")))))

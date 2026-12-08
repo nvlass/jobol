@@ -361,9 +361,11 @@ sign = '+' | '-'
 (* A "(" after the name always opens the arguments (or a reference modification); otherwise
    FUNCTION F(FUNCTION G(X)) could also read as G with no arguments, then (X). Inside the arguments a
    binary + or - must be followed by a space and an argument cannot start with one, so that
-   MOD(-11, -5) is two arguments and MOD(A - 5, 3) is two as well. *)
+   MOD(-11, -5) is two arguments and MOD(A - 5, 3) is two as well. A comma before "(" is not
+   whitespace (see parser.clj), so MAX(B, (C + 1)) is two arguments, not B subscripted. *)
 function-call = <'FUNCTION'> WORD (fn-args refmod? | refmod | !'(')
-fn-args = <'('> (fn-keyword | fn-arith)* <')'>
+fn-args = <'('> (fn-arg (<','>? fn-arg)*)? <')'>
+<fn-arg> = fn-keyword | fn-arith
 fn-arith = !#'[+-][\s,;]' term (fn-add-op term)*
 fn-add-op = #'[+-](?=[\s,;])'
 fn-keyword = 'LEADING' | 'TRAILING'
@@ -378,5 +380,7 @@ figurative = 'ZERO' | 'ZEROS' | 'ZEROES' | 'SPACE' | 'SPACES' | 'HIGH-VALUE' | '
 
 ref = WORD qualifier* subscript? refmod?
 qualifier = <'OF' | 'IN'> WORD
-subscript = <'('> arith (!add-op arith)* <')'>
+subscript = <'('> sub-item (<','>? !add-op sub-item)* <')'>
+<sub-item> = arith | all-sub
+all-sub = <'ALL'>
 refmod = <'('> arith <':'> arith? <')'>

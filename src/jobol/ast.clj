@@ -428,6 +428,7 @@
                   parts))
    :qualifier (fn [w] {:qual w})
    :subscript (fn [& subs] {:subs (vec subs)})
+   :all-sub (constantly {:t :all})
    :refmod (fn ([s] {:refmod [s nil]}) ([s l] {:refmod [s l]}))})
 
 (defn- line-index [^String text]
