@@ -175,7 +175,12 @@
 (defn resolve-cond [{:keys [conds]} ref]
   (pick (conds (:name ref)) ref "condition"))
 
-(def fig-byte {:zero 48 :space 32 :high 255 :low 0 :quote 34})
+(def ^:private fig-chars {:zero "0" :space " " :high "\u00ff" :low "\u0000" :quote "\""})
+
+(defn fig-pattern
+  "What a figurative constant repeats: one character, or the literal of ALL \"literal\"."
+  ^String [fig]
+  (if (= :all (:v fig)) (:lit fig) (fig-chars (:v fig))))
 
 (defn- write-literal! [^bytes bs n off lit]
   (let [size (int (num-len n))]
@@ -185,7 +190,7 @@
              (Rt/setEdited bs off size BigDecimal/ZERO ^String (:mask n))
              (and (= :zero (:v lit)) (= :numeric (:kind n)))
              (Rt/setNum bs off size BigDecimal/ZERO (int (:scale n)) (boolean (:signed n)) false)
-             :else (Rt/fill bs off size (int (fig-byte (:v lit)))))
+             :else (Rt/fill bs off size (fig-pattern lit)))
       :num (case (:kind n)
              :numeric (Rt/setNum bs off size (BigDecimal. ^String (:v lit)) (int (:scale n)) (boolean (:signed n)) false)
              :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:mask n))

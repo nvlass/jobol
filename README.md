@@ -33,6 +33,7 @@ java -cp target/classes:out HELLO                  # plain JVM, no Clojure neede
 clojure -M:jobol run examples/payroll.cbl          # CALLs NET-PAY, compiled from netpay.cbl on demand
 clojure -M:jobol run examples/menu.cbl             # full-screen DISPLAY/ACCEPT AT, in a terminal
 clojure -M:test                                    # golden tests over examples/ plus unit tests
+clojure -M:nist                                    # the NIST COBOL-85 suite (downloads it once, ~3 min)
 clojure -X:build build/dist                        # target/dist/jobol-VERSION/ and the runtime jar
 bin/jobol run examples/hello.cbl                   # the launcher also finds target/jobol.jar
 ```
@@ -51,13 +52,31 @@ From the REPL:
 ## What it covers
 
 - **Data:** levels 01–49/77/88, `PIC` with editing, `VALUE`, `OCCURS` (with `DEPENDING ON`, keys and index names), `REDEFINES`; `DISPLAY`, `COMP-3` and binary usages in their real byte layouts.
-- **Procedure:** arithmetic verbs and `COMPUTE`, `IF`/`EVALUATE`, every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions.
+- **Procedure:** arithmetic verbs and `COMPUTE` with `ON SIZE ERROR`, `IF`/`EVALUATE`, abbreviated conditions (`A = 1 OR 2`), every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`, `NEXT SENTENCE`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions. Paragraphs of any length (each is its own JVM method, split further when it would pass the 64 KB limit).
 - **Programs:** several per source file, `CALL … USING` with `LINKAGE SECTION`, `RETURN-CODE` (also the exit status), `CANCEL`.
 - **Files:** line/record sequential, `RELATIVE`, `INDEXED` with alternate keys, `FILE STATUS`, `DECLARATIVES`, `SORT`/`MERGE`.
 - **Screens:** `DISPLAY`/`ACCEPT … AT` with attributes, on an ANSI terminal, as plain lines, or on a virtual screen you can inspect.
 - **Source:** fixed and free format, `COPY … REPLACING`, `REPLACE`, column-72 warnings, errors reported at the copybook line.
 
-Not yet: `ON SIZE ERROR`, `NEXT SENTENCE`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
+Not yet: `JUSTIFIED`, `SIGN SEPARATE`, `SYNCHRONIZED`, `CORRESPONDING`, `PERFORM VARYING … AFTER`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
+
+## NIST COBOL-85 suite
+
+`clojure -M:nist` compiles and runs the NIST validation suite (see [docs/internals.md](docs/internals.md#the-nist-test-suite)). For the modules of the language jobol covers:
+
+| Module | Programs | Compile | All tests pass | Tests passed | Tests failed |
+|---|---:|---:|---:|---:|---:|
+| NC (nucleus) | 95 | 24 | 20 | 495 | 3 |
+| SQ (sequential files) | 85 | 58 | 49 | 328 | 6 |
+| RL (relative files) | 35 | 22 | 20 | 665 | 1 |
+| IX (indexed files) | 42 | 23 | 18 | 133 | 3 |
+| ST (sort/merge) | 40 | 27 | 16 | 128 | 8 |
+| SM (COPY, REPLACE) | 17 | 14 | 9 | 260 | 2 |
+| IC (CALL) | 47 | 38 | 15 | 195 | 1 |
+| IF (intrinsic functions) | 45 | 9 | 3 | 67 | 0 |
+| **All** | **406** | **215** | **150** | **2271** | **24** |
+
+Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
 
 ## Documentation
 
@@ -81,13 +100,14 @@ Not yet: `ON SIZE ERROR`, `NEXT SENTENCE`, `SCREEN SECTION`, `RECURSIVE`, floati
 
 ## Next steps (roughly by value)
 
-1. **`ON SIZE ERROR` / `NOT ON SIZE ERROR`**, `NEXT SENTENCE`, `ALL 'x'`, abbreviated combined relations (`A = 1 OR 2`), `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
-2. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
-3. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
-4. **EBCDIC** data files, for data that comes straight off a mainframe.
-5. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18; split `body()` before the 64 KB method limit.
-6. **Files, remaining:** variable-length records in fixed-record files, `READ PREVIOUS`, partial-key `START`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
-7. **Diagnostics:** semantic checks with source spans; parse errors that list expected keywords.
+1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): `IS EXTERNAL`/`IS GLOBAL`, `START … KEY IS`, `RECORD IS VARYING` (26 programs); intrinsic functions (trigonometry, dates, `RANDOM`, `ALL` subscripts: ~25); `RESERVE`, `WITH LOCK`, `PADDING`, `LINAGE` file clauses (20); `PERFORM VARYING … AFTER` (10); `SIGN … SEPARATE` (9), `SYNCHRONIZED` (8), `JUSTIFIED` (8), `P` in a `PICTURE` (7); `GO TO … DEPENDING ON`, `CORRESPONDING`, `EVALUATE … ALSO`, `RENAMES`; `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
+2. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
+3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
+4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
+5. **EBCDIC** data files, for data that comes straight off a mainframe.
+6. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18.
+7. **Files, remaining:** variable-length records in fixed-record files, `READ PREVIOUS`, partial-key `START`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
+8. **Diagnostics:** semantic checks with source spans.
 
 ## License
 

@@ -29,7 +29,7 @@
       [:code ""]
       (case (.charAt ^String l 6)
         (\* \/ \D \d) [:comment]
-        \- [:cont (str/triml (subs l 7))]
+        \- (let [t (str/triml (subs l 7))] [:cont t (- 65 (- (count (subs l 7)) (count t)))])
         [:code (subs l 7)]))))
 
 (defn- unclosed-literal-warning [lines idx]
@@ -43,24 +43,25 @@
   "Returns [lines warnings]; warns about literals left open at column 72 with no continuation."
   [lines]
   (let [lines (vec lines)]
-    (loop [i 0, out [], open-quote nil, open-at nil, warnings []]
+    ;; prev-idx: the last line with code; continuation lines (and comments between them) leave empty
+    ;; lines behind. width: how far column 72 of the last physical line is into that line's text.
+    (loop [i 0, out [], prev-idx -1, width 65, open-quote nil, open-at nil, warnings []]
       (if (= i (count lines))
         [out (cond-> warnings open-quote (conj (unclosed-literal-warning lines open-at)))]
-        (let [[kind text] (fixed-line (nth lines i))
+        (let [[kind text cont-width] (fixed-line (nth lines i))
               dangling (and open-quote (= kind :code))
               warnings (cond-> warnings dangling (conj (unclosed-literal-warning lines open-at)))]
           (case kind
-            :comment (recur (inc i) (conj out "") open-quote open-at warnings)
+            :comment (recur (inc i) (conj out "") prev-idx width open-quote open-at warnings)
             :code (let [[t q] (normalize-line text)]
-                    (recur (inc i) (conj out t) q (when q i) warnings))
-            :cont (let [prev-idx (dec (count out))
-                        prev (get out prev-idx "")
+                    (recur (inc i) (conj out t) (count out) 65 q (when q i) warnings))
+            :cont (let [prev (get out prev-idx "")
                         ;; a continued literal runs to column 72; the continuation resumes after its quote
-                        joined (if (and open-quote (seq text) (= (first text) open-quote))
-                                 (str (format "%-65s" prev) (subs text 1))
-                                 (str (str/trimr prev) text))
+                        [joined width] (if (and open-quote (seq text) (= (first text) open-quote))
+                                         [(str (format (str "%-" width "s") prev) (subs text 1)) (+ width cont-width -1)]
+                                         (let [p (str/trimr prev)] [(str p text) (+ (count p) cont-width)]))
                         [t q] (normalize-line joined)]
-                    (recur (inc i) (conj (assoc out prev-idx t) "") q (when q i) warnings))))))))
+                    (recur (inc i) (conj (assoc out prev-idx t) "") prev-idx width q (when q i) warnings))))))))
 
 (defn- column-warnings
   "Text past column 72 is ignored in fixed format. Columns 73-80 are the identification area, so text

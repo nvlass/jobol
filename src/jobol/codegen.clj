@@ -14,8 +14,8 @@
 (def ^:private SORT "jobol/rt/CobSort")
 (def ^:private CLASS "Ljava/lang/Class;")
 
-;; Locals in run(): 0 = int[] perform stack of (end-proc-id, return-id) pairs, 1 = its pointer.
-(def ^:private first-free-local 2)
+;; Each paragraph is a static method P$id()I with no parameters, so its locals start at 0.
+(def ^:private first-free-local 0)
 
 (defn- fail [ctx msg]
   (throw (ex-info msg {:type :semantic-error :origin (:origin ctx)})))
@@ -205,7 +205,7 @@
   (case (:t e)
     :str (ldc ctx (:v e))
     :num (ldc ctx (if (= mode :display) (:v e) (str/replace (:v e) #"^[+-]" "")))
-    :fig (ldc ctx (str (char (data/fig-byte (:v e)))))
+    :fig (ldc ctx (data/fig-pattern e))
     :local (do (var-insn ctx Opcodes/ALOAD (:idx e))
                (when (= :numeric (:kind e)) (bd-call ctx "toPlainString" (str "()" STR))))
     (:bin :neg) (do (emit-num ctx e) (bd-call ctx "toPlainString" (str "()" STR)))
@@ -288,7 +288,7 @@
       (= sk :fig)
       (if (and (= :zero (:v src)) (#{:numeric :edited} dk))
         (do (push-zero ctx) (store-num ctx n dk false))
-        (do (push-int ctx (data/fig-byte (:v src))) (rt ctx "fill" "([BIII)V")))
+        (do (ldc ctx (data/fig-pattern src)) (rt ctx "fill" (str "([BII" STR ")V"))))
 
       (and (= sk :numeric) (#{:numeric :edited} dk))
       (do (emit-num ctx src) (store-num ctx n dk false))
@@ -302,6 +302,48 @@
     (emit-num ctx expr)
     (store-num ctx n (field-kind n dst) rounded)))
 
+(defn- edited-digits
+  "[digits scale] of a numeric-edited mask: digit positions, a floating $ + - string counting one less."
+  [mask]
+  (let [[int-part frac] (str/split (str/replace mask #"CR|DB" "") #"[.V]" 2)
+        positions (fn [s] (+ (count (re-seq #"[9Z*]" s))
+                             (reduce + (for [c "$+-"] (max 0 (dec (count (filter #{c} s))))))))]
+    [(+ (positions int-part) (positions (or frac ""))) (positions (or frac ""))]))
+
+(defn- gen-size-checked-assign
+  "An assignment under ON SIZE ERROR: when the result does not fit the receiver, or dividing by zero,
+  the receiver keeps its value and the int local flag is set."
+  [ctx {:keys [dst expr rounded]} flag]
+  (let [n (data/resolve-data (:data ctx) dst)
+        [digits scale] (case (field-kind n dst)
+                         :numeric [(:digits n) (:scale n)]
+                         :edited (edited-digits (:mask n))
+                         nil)
+        v (new-local ctx :obj)
+        start (Label.) end (Label.) handler (Label.) error (Label.) done (Label.)]
+    (.visitTryCatchBlock (mv ctx) start end handler "java/lang/ArithmeticException")
+    (mark ctx start)
+    (emit-num ctx expr)
+    (mark ctx end)
+    (var-insn ctx Opcodes/ASTORE v)
+    (when digits
+      (var-insn ctx Opcodes/ALOAD v)
+      (push-int ctx digits)
+      (push-int ctx scale)
+      (push-bool ctx rounded)
+      (rt ctx "sizeError" (str "(" BD "IIZ)Z"))
+      (jump ctx Opcodes/IFNE error))
+    (let [n (emit-loc ctx dst)]
+      (var-insn ctx Opcodes/ALOAD v)
+      (store-num ctx n (field-kind n dst) rounded))
+    (jump ctx Opcodes/GOTO done)
+    (mark ctx handler)
+    (insn ctx Opcodes/POP)
+    (mark ctx error)
+    (push-int ctx 1)
+    (var-insn ctx Opcodes/ISTORE flag)
+    (mark ctx done)))
+
 ;; ---------------------------------------------------------------- conditions
 
 (def ^:private jump-op
@@ -312,7 +354,7 @@
 (defn- emit-fig-cmp [ctx x xk fig]
   (if (and (= xk :numeric) (= :zero (:v fig)))
     (do (emit-num ctx x) (push-zero ctx) (bd-call ctx "compareTo" (str "(" BD ")I")))
-    (do (emit-str ctx x :raw) (push-int ctx (data/fig-byte (:v fig))) (rt ctx "cmpFig" (str "(" STR "I)I")))))
+    (do (emit-str ctx x :raw) (ldc ctx (data/fig-pattern fig)) (rt ctx "cmpFig" (str "(" STR STR ")I")))))
 
 (defn- emit-cmp
   "Pushes an int whose sign is the comparison of l and r."
@@ -355,7 +397,13 @@
             (doseq [x (butlast (:cs c))] (gen-jump ctx x true skip))
             (gen-jump ctx (last (:cs c)) false target)
             (mark ctx skip)))
-    :cond-name (gen-jump ctx (expand-cond-name ctx (:ref c)) jump-if target)
+    :cond-name (if (and (:abbrev c) (not (data/resolve-cond (:data ctx) (:ref c))))
+                 (gen-jump ctx (:abbrev c) jump-if target)
+                 (gen-jump ctx (expand-cond-name ctx (:ref c)) jump-if target))
+    :bare (if (= :ref (:t (:e c)))
+            (gen-jump ctx {:t :cond-name :ref (:e c)} jump-if target)
+            (fail ctx "A condition needs a relation operator, or a relation before it to abbreviate"))
+    :abbrev (fail ctx "An abbreviated condition needs a relation before it to take its subject from")
     :class (let [n (data/resolve-data (:data ctx) (:ref c))]
              (emit-str ctx (:ref c) :raw)
              (case (:class c)
@@ -366,7 +414,15 @@
 
 ;; ---------------------------------------------------------------- procedures
 
-(defn- find-proc [ctx name]
+;; Paragraphs become methods P$id()I, driven by run$(start, end) (see gen-procedures). What a paragraph
+;; method returns says where control goes: a paragraph id after GO TO, GOBACK, or that it fell off
+;; the end of paragraph id (which may be where the innermost PERFORM ends).
+(def ^:private GOBACK -1)
+(defn- fell-off [id] (- -2 id))
+
+(defn- find-proc
+  "{:first id :last id}: the methods a paragraph or section starts at and ends with."
+  [ctx name]
   (or (get-in ctx [:sections name])
       (let [cands (filter #(= name (:name %)) (:procs ctx))]
         (or (first (filter #(= (:section ctx) (:section %)) cands))
@@ -374,32 +430,21 @@
       (fail ctx (str "Undefined paragraph or section " name))))
 
 (defn- gen-call
-  "Out-of-line PERFORM: push (end-id, return-id), jump to the procedure, resume at the return label."
+  "Out-of-line PERFORM: run the procedures from `from` to the end of `thru`; when the program ended
+  inside them (GOBACK, or running off the end of the procedure division), end this one too."
   [ctx from thru]
-  (let [start (:start (find-proc ctx from))
-        end-id (:id (find-proc ctx (or thru from)))
-        ret (Label.)
-        k (dec (count (swap! (:rets ctx) conj ret)))]
-    (var-insn ctx Opcodes/ALOAD 0) (var-insn ctx Opcodes/ILOAD 1) (push-int ctx end-id) (insn ctx Opcodes/IASTORE)
-    (var-insn ctx Opcodes/ALOAD 0) (var-insn ctx Opcodes/ILOAD 1) (insn ctx Opcodes/ICONST_1) (insn ctx Opcodes/IADD)
-    (push-int ctx k) (insn ctx Opcodes/IASTORE)
-    (.visitIincInsn (mv ctx) 1 2)
-    (jump ctx Opcodes/GOTO start)
-    (mark ctx ret)))
+  (let [cont (Label.)]
+    (push-int ctx (:first (find-proc ctx from)))
+    (push-int ctx (:last (find-proc ctx (or thru from))))
+    (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC (:cls ctx) "run$" "(II)I" false)
+    (jump ctx Opcodes/IFGE cont)
+    (push-int ctx GOBACK)
+    (insn ctx Opcodes/IRETURN)
+    (mark ctx cont)))
 
-(defn- gen-end-check
-  "At the end of a paragraph/section: if the innermost PERFORM ends here, pop it and return."
-  [ctx id]
-  (let [skip (Label.)]
-    (var-insn ctx Opcodes/ILOAD 1)
-    (jump ctx Opcodes/IFEQ skip)
-    (var-insn ctx Opcodes/ALOAD 0) (var-insn ctx Opcodes/ILOAD 1) (insn ctx Opcodes/ICONST_2) (insn ctx Opcodes/ISUB)
-    (insn ctx Opcodes/IALOAD)
-    (push-int ctx id)
-    (jump ctx Opcodes/IF_ICMPNE skip)
-    (.visitIincInsn (mv ctx) 1 -2)
-    (jump ctx Opcodes/GOTO (:dispatch ctx))
-    (mark ctx skip)))
+(defn- gen-return-to-driver [ctx code]
+  (push-int ctx code)
+  (insn ctx Opcodes/IRETURN))
 
 ;; ---------------------------------------------------------------- files
 
@@ -695,11 +740,6 @@
       (push-file ctx file)
       (invoke-file ctx "close" "()I")
       (gen-status ctx file 30 "CLOSE"))))
-
-(defn- gen-return
-  "GOBACK, EXIT PROGRAM, or the end of the procedure: back to whoever ran or called the program."
-  [ctx]
-  (insn ctx Opcodes/RETURN))
 
 (defn- gen-stop-run [ctx]
   (.visitTypeInsn (mv ctx) Opcodes/NEW "jobol/rt/StopRun")
@@ -1156,6 +1196,26 @@
           (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "replace" (str "()" STR) false)
           (rt ctx "setStr" (str "([BII" STR ")V")))))))
 
+(defn- gen-compute [ctx {:keys [assigns remainder on-size-error not-on-size-error]}]
+  (let [rem-assign (when-let [{:keys [ref dividend divisor]} remainder]
+                     {:dst ref
+                      :expr {:t :bin :op :sub :l dividend
+                             :r {:t :bin :op :mul :l (:dst (first assigns)) :r divisor}}})]
+    (if (or on-size-error not-on-size-error)
+      (let [flag (new-local ctx :int)]
+        (push-int ctx 0)
+        (var-insn ctx Opcodes/ISTORE flag)
+        (doseq [a assigns] (gen-size-checked-assign ctx a flag))
+        (when rem-assign
+          (let [skip (Label.)]
+            (var-insn ctx Opcodes/ILOAD flag)
+            (jump ctx Opcodes/IFNE skip)
+            (gen-size-checked-assign ctx rem-assign flag)
+            (mark ctx skip)))
+        (gen-overflow ctx #(var-insn ctx Opcodes/ILOAD flag) on-size-error not-on-size-error))
+      (do (doseq [a assigns] (gen-assign ctx a))
+          (when rem-assign (gen-assign ctx rem-assign))))))
+
 (defn- gen-stmt* [ctx s]
   (case (:op s)
     :display (gen-display ctx s)
@@ -1174,12 +1234,7 @@
                 (let [c (or (data/resolve-cond (:data ctx) r)
                             (fail ctx (str (:name r) " is not a condition name")))]
                   (gen-move ctx (:lo (first (:values c))) (assoc r :node (:parent c)))))
-    :compute (do (doseq [a (:assigns s)] (gen-assign ctx a))
-                 (when-let [{:keys [ref dividend divisor]} (:remainder s)]
-                   (let [q (:dst (first (:assigns s)))]
-                     (gen-assign ctx {:dst ref
-                                      :expr {:t :bin :op :sub :l dividend
-                                             :r {:t :bin :op :mul :l q :r divisor}}}))))
+    :compute (gen-compute ctx s)
     :if (let [else-l (Label.) end (Label.)]
           (gen-jump ctx (:cond s) false else-l)
           (gen-stmts ctx (:then s))
@@ -1192,9 +1247,9 @@
     :search-all (gen-search-all ctx s)
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
-    :goto (jump ctx Opcodes/GOTO (:start (find-proc ctx (:proc s))))
+    :goto (gen-return-to-driver ctx (:first (find-proc ctx (:proc s))))
     :stop (gen-stop-run ctx)
-    :goback (gen-return ctx)
+    :goback (gen-return-to-driver ctx GOBACK)
     :call (gen-call-program ctx s)
     :string (gen-string ctx s)
     :unstring (gen-unstring ctx s)
@@ -1211,7 +1266,11 @@
     :release (gen-release ctx s)
     :return (gen-return-record ctx s)
     :exit-perform (jump ctx Opcodes/GOTO (or (:loop-end ctx) (fail ctx "EXIT PERFORM outside an inline PERFORM")))
-    :exit-paragraph (jump ctx Opcodes/GOTO (:para-end ctx))
+    :exit-paragraph (gen-return-to-driver ctx (fell-off (:para-last ctx)))
+    :sentence (let [end (Label.)]
+                (gen-stmts (assoc ctx :sentence-end end) (:body s))
+                (mark ctx end))
+    :next-sentence (jump ctx Opcodes/GOTO (or (:sentence-end ctx) (fail ctx "NEXT SENTENCE outside a sentence")))
     :noop nil))
 
 (defn- gen-stmt [ctx s]
@@ -1230,80 +1289,155 @@
 
 ;; ---------------------------------------------------------------- class
 
+;; An AST node is about 5 bytes of bytecode (up to ~7 for dense arithmetic); a method may have 64 KB.
+;; Smaller methods also keep the stack map frames small: they list every local at every branch target.
+(def ^:private chunk-weight 2000)
+
+(defn- weight [x] (count (filter map? (tree-seq coll? seq x))))
+
+(defn- chunk-sentences
+  "Splits a paragraph's sentences into runs small enough for one method each; a sentence is never split."
+  [sentences]
+  (reduce (fn [chunks s]
+            (let [w (weight s)
+                  [cur cw] (peek chunks)]
+              (if (and (seq cur) (> (+ cw w) chunk-weight))
+                (conj chunks [[s] w])
+                (conj (pop chunks) [(conj cur s) (+ cw w)]))))
+          [[[] 0]]
+          sentences))
+
 (defn- section-procs [declarative s]
   (cons {:section (:section s) :stmts (:leading s) :declarative declarative}
         (for [p (:paras s)] {:name (:para p) :section (:section s) :stmts (:stmts p) :declarative declarative})))
 
 (defn- flatten-procs
-  "Paragraphs in source order; a section's leading sentences become an unnamed paragraph at its start.
-  Declarative sections come last, so execution never falls into them."
+  "One entry per paragraph method, in source order: a section's leading sentences become an unnamed
+  paragraph at its start, and a long paragraph is split into several methods that follow each other.
+  :first and :last are the methods the paragraph starts and ends with. Declarative sections come
+  last, so execution never falls into them."
   [{:keys [declaratives leading paras sections]}]
   (let [ps (concat (when (seq leading) [{:stmts leading}])
                    (for [p paras] {:name (:para p) :stmts (:stmts p)})
                    (mapcat #(section-procs false %) sections)
                    (mapcat #(section-procs true %) declaratives))]
-    (vec (map-indexed (fn [i p] (assoc p :id i :start (Label.) :end (Label.))) ps))))
+    (first (reduce (fn [[out id] p]
+                     (let [chunks (map first (chunk-sentences (:stmts p)))
+                           last-id (+ id (dec (count chunks)))]
+                       [(into out (map-indexed (fn [i stmts]
+                                                 (cond-> (assoc p :id (+ id i) :stmts stmts :first id :last last-id)
+                                                   (pos? i) (dissoc :name)))
+                                               chunks))
+                        (inc last-id)]))
+                   [[] 0]
+                   ps))))
 
 (defn- section-table [procs]
-  (into {}
-        (map-indexed
-         (fn [j ps]
-           [(:section (first ps)) {:id (+ (count procs) j) :start (:start (first ps)) :last (:id (last ps))}]))
-        (partition-by :section (filter :section procs))))
+  (into {} (for [ps (partition-by :section (filter :section procs))]
+             [(:section (first ps)) {:first (:id (first ps)) :last (:id (last ps))}])))
 
-(defn- gen-run [^ClassWriter cw cls d files sorts procedure]
-  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)
-        procs (flatten-procs procedure)
-        sections (section-table procs)
-        section-ends (into {} (map (fn [[_ s]] [(:last s) (:id s)])) sections)
-        decls (:declaratives procedure)
-        ctx {:mv m :cls cls :data d :files files :sorts sorts :procs procs :sections sections
-             :declaratives {:by-file (into {} (for [s decls, f (:files (:use s))] [f (:section s)]))
-                            :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode]
-                                                [mode (:section s)]))}
-             :locals (atom []) :rets (atom []) :dispatch (Label.)}
-        init (Label.)
-        body (Label.)
-        bad-return (Label.)]
+(defn- init-locals
+  "Methods are emitted body first and jump to this local initialisation, emitted once all locals are known."
+  [ctx body first-local]
+  (doseq [[i t] (map-indexed vector @(:locals ctx))]
+    (if (= t :int)
+      (do (insn ctx Opcodes/ICONST_0) (var-insn ctx Opcodes/ISTORE (+ first-local i)))
+      (do (insn ctx Opcodes/ACONST_NULL) (var-insn ctx Opcodes/ASTORE (+ first-local i)))))
+  (jump ctx Opcodes/GOTO body))
+
+(defn- gen-paragraph [^ClassWriter cw ctx p]
+  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "P$" (:id p)) "()I" nil nil)
+        ctx (assoc ctx :mv m :locals (atom []) :section (:section p) :para-last (:last p))
+        init (Label.) body (Label.)]
     (.visitCode m)
-    ;; jump to local initialisation emitted at the end, once all locals are known
     (jump ctx Opcodes/GOTO init)
     (mark ctx body)
-    (doseq [p procs]
-      (when (and (:declarative p) (= p (first (filter :declarative procs))))
-        (gen-return ctx))
-      (let [pctx (assoc ctx :section (:section p) :para-end (:end p))]
-        (mark ctx (:start p))
-        (gen-stmts pctx (:stmts p))
-        (mark ctx (:end p))
-        (gen-end-check ctx (:id p))
-        (when-let [sid (section-ends (:id p))]
-          (gen-end-check ctx sid))))
-    (gen-return ctx)
+    (gen-stmts ctx (:stmts p))
+    (gen-return-to-driver ctx (fell-off (:id p)))
+    (mark ctx init)
+    (init-locals ctx body first-free-local)
+    (.visitMaxs m 0 0)
+    (.visitEnd m)))
 
-    (mark ctx (:dispatch ctx))
-    (var-insn ctx Opcodes/ALOAD 0) (var-insn ctx Opcodes/ILOAD 1) (insn ctx Opcodes/ICONST_1) (insn ctx Opcodes/IADD)
-    (insn ctx Opcodes/IALOAD)
-    (let [rets @(:rets ctx)]
-      (.visitLookupSwitchInsn m bad-return (int-array (range (count rets))) (into-array Label rets)))
-    (mark ctx bad-return)
+(defn- gen-driver
+  "run$(start, end): runs paragraph methods from start; returns 0 when the one numbered end falls off its
+  end (a PERFORM's range is done), GOBACK when the program ends."
+  [^ClassWriter cw cls procs]
+  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "run$" "(II)I" nil nil)
+        ctx {:mv m :cls cls}
+        [P R] [2 3]
+        main-last (or (:id (last (remove :declarative procs))) -1)
+        top (Label.) got (Label.) fell (Label.) bad (Label.) done (Label.) program-end (Label.)
+        cases (vec (repeatedly (count procs) #(Label.)))]
+    (.visitCode m)
+    (var-insn ctx Opcodes/ILOAD 0)
+    (var-insn ctx Opcodes/ISTORE P)
+    (mark ctx top)
+    (var-insn ctx Opcodes/ILOAD P)
+    (.visitTableSwitchInsn m 0 (dec (count procs)) bad (into-array Label cases))
+    (doseq [[i l] (map-indexed vector cases)]
+      (mark ctx l)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls (str "P$" i) "()I" false)
+      (jump ctx Opcodes/GOTO got))
+    (mark ctx got)
+    (var-insn ctx Opcodes/ISTORE R)
+    (var-insn ctx Opcodes/ILOAD R)
+    (jump ctx Opcodes/IFLT fell)
+    (var-insn ctx Opcodes/ILOAD R)
+    (var-insn ctx Opcodes/ISTORE P)
+    (jump ctx Opcodes/GOTO top)
+    (mark ctx fell)
+    (var-insn ctx Opcodes/ILOAD R)
+    (push-int ctx GOBACK)
+    (jump ctx Opcodes/IF_ICMPEQ program-end)
+    ;; fell off paragraph P = -2 - R
+    (push-int ctx -2)
+    (var-insn ctx Opcodes/ILOAD R)
+    (insn ctx Opcodes/ISUB)
+    (var-insn ctx Opcodes/ISTORE P)
+    (var-insn ctx Opcodes/ILOAD P)
+    (var-insn ctx Opcodes/ILOAD 1)
+    (jump ctx Opcodes/IF_ICMPEQ done)
+    (doseq [last-id (distinct [main-last (dec (count procs))])]
+      (var-insn ctx Opcodes/ILOAD P)
+      (push-int ctx last-id)
+      (jump ctx Opcodes/IF_ICMPEQ program-end))
+    (.visitIincInsn m P 1)
+    (jump ctx Opcodes/GOTO top)
+    (mark ctx done)
+    (push-int ctx 0)
+    (insn ctx Opcodes/IRETURN)
+    (mark ctx program-end)
+    (push-int ctx GOBACK)
+    (insn ctx Opcodes/IRETURN)
+    (mark ctx bad)
     (.visitTypeInsn m Opcodes/NEW "java/lang/IllegalStateException")
     (insn ctx Opcodes/DUP)
-    (ldc ctx "jobol: corrupt PERFORM stack")
+    (ldc ctx "jobol: no such paragraph")
     (.visitMethodInsn m Opcodes/INVOKESPECIAL "java/lang/IllegalStateException" "<init>" (str "(" STR ")V") false)
     (insn ctx Opcodes/ATHROW)
+    (.visitMaxs m 0 0)
+    (.visitEnd m)))
 
-    (mark ctx init)
-    (push-int ctx 4096)
-    (.visitIntInsn m Opcodes/NEWARRAY Opcodes/T_INT)
-    (var-insn ctx Opcodes/ASTORE 0)
-    (insn ctx Opcodes/ICONST_0)
-    (var-insn ctx Opcodes/ISTORE 1)
-    (doseq [[i t] (map-indexed vector @(:locals ctx))]
-      (if (= t :int)
-        (do (insn ctx Opcodes/ICONST_0) (var-insn ctx Opcodes/ISTORE (+ first-free-local i)))
-        (do (insn ctx Opcodes/ACONST_NULL) (var-insn ctx Opcodes/ASTORE (+ first-free-local i)))))
-    (jump ctx Opcodes/GOTO body)
+(defn- gen-procedures
+  "body() runs the procedure division: run$(0, none) when it has paragraphs to run."
+  [^ClassWriter cw cls d files sorts procedure]
+  (let [procs (flatten-procs procedure)
+        decls (:declaratives procedure)
+        ctx {:cls cls :data d :files files :sorts sorts :procs procs :sections (section-table procs)
+             :declaratives {:by-file (into {} (for [s decls, f (:files (:use s))] [f (:section s)]))
+                            :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode]
+                                                [mode (:section s)]))}}
+        m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)]
+    (doseq [p procs] (gen-paragraph cw ctx p))
+    (when (seq procs) (gen-driver cw cls procs))
+    (.visitCode m)
+    (when (and (seq procs) (not (:declarative (first procs))))
+      (push-int {:mv m} 0)
+      (push-int {:mv m} -1)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "run$" "(II)I" false)
+      (.visitInsn m Opcodes/POP))
+    (.visitInsn m Opcodes/RETURN)
     (.visitMaxs m 0 0)
     (.visitEnd m)))
 
@@ -1461,7 +1595,7 @@
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (gen-run cw cls d files sorts (:procedure ast))
+    (gen-procedures cw cls d files sorts (:procedure ast))
 
     ;; run(): this program starts the run unit, so it is where STOP RUN ends up.
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)

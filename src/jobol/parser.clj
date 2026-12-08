@@ -24,11 +24,59 @@
     (insta/parser (:grammar @grammar)
                   :auto-whitespace (insta/parser "ws = #'[\\s,;]+'"))))
 
-(defn- failure-message [failure]
-  (-> (with-out-str (print failure))
-      (str/replace (str "#\"" (:word @grammar) "\"") "<name>")
-      (str/replace "#\"[\\s,;]+\"\n" "")
-      (str/replace "(?![A-Z0-9-])" "")))
+(def ^:private regex-descriptions
+  {:WORD "a name" :string-lit "a literal" :number-lit "a number" :integer "an integer"
+   :level "a level number" :pic-string "a PICTURE string"})
+
+(def ^:private regex-rules
+  "Pattern text of each rule that is a regular expression (or a choice of them) -> the rule's name."
+  (delay (into {} (for [[rule comb] (:grammar @parser)
+                        r (if (= :regexp (:tag comb)) [comb] (filter #(= :regexp (:tag %)) (:parsers comb)))]
+                    [(str (:regexp r)) rule]))))
+
+(defn- describe-expected [{:keys [tag expecting]}]
+  (if (= :string tag)
+    (str "\"" expecting "\"")
+    (let [p (str expecting)]
+      (or (second (re-matches #"([A-Z][A-Z0-9-]*)\(\?!\[A-Z0-9-\]\)" p))
+          (regex-descriptions (@regex-rules p))))))
+
+(def ^:private unsupported
+  "Words that start something jobol does not support yet; a parse that fails at one of them says so."
+  #{"JUSTIFIED" "JUST" "SYNCHRONIZED" "SYNC" "RENAMES" "SIGN" "BLANK" "RESERVE" "LINAGE" "CODE-SET"
+    "PADDING" "DELIMITER" "ALTER" "ENTRY" "GLOBAL" "EXTERNAL" "CORRESPONDING" "CORR" "GENERATE"
+    "INITIATE" "TERMINATE" "EXEC" "ALSO" "COMMON" "RECURSIVE" "SCREEN"})
+
+(def ^:private statement-verbs
+  #{"ACCEPT" "ADD" "CALL" "CANCEL" "CLOSE" "COMPUTE" "CONTINUE" "DELETE" "DISPLAY" "DIVIDE" "EVALUATE"
+    "EXIT" "GO" "GOBACK" "IF" "INITIALIZE" "INSPECT" "MERGE" "MOVE" "MULTIPLY" "NEXT" "OPEN" "PERFORM"
+    "READ" "RELEASE" "RETURN" "REWRITE" "SEARCH" "SET" "SORT" "START" "STOP" "STRING" "SUBTRACT"
+    "UNSTRING" "WRITE"})
+
+(defn- summarize-verbs
+  "Where any statement may start, says so instead of listing every verb."
+  [expected]
+  (if (< 5 (count (filter statement-verbs expected)))
+    (concat (remove statement-verbs expected) ["a statement"])
+    expected))
+
+(defn- failure-message
+  "What went wrong, the line with a caret under it, and what the grammar would have accepted there.
+  The line is the preprocessed one: COPY expanded, fixed-format columns 1-7 removed."
+  [{:keys [text column reason]}]
+  (let [rest-text (str/triml (subs text (min (dec column) (count text))))
+        found (re-find #"^(?:\"[^\"\n]*\"?|'[^'\n]*'?|[A-Z0-9][A-Z0-9-]*|\S)" rest-text)
+        expected (->> reason (keep describe-expected) distinct
+                      (sort-by #(vector (Character/isLetter (char (first %))) %))
+                      summarize-verbs)
+        shown (take 30 expected)]
+    (str (cond (nil? found) "Unexpected end of program"
+               (unsupported found) (str found " is not supported yet")
+               :else (str "Unexpected " (if (re-find #"^[\"']" found) found (str "\"" found "\""))))
+         "\n" (str/trimr text)
+         "\n" (apply str (repeat (dec column) " ")) "^"
+         (when (seq expected)
+           (str "\nExpected " (str/join ", " shown) (when (< (count shown) (count expected)) ", ..."))))))
 
 (defn parse
   "Parses COBOL source into {:tree .. :text .. :origins .. :warnings ..}. opts as for preprocess-source."
@@ -38,6 +86,6 @@
          tree (insta/parse @parser text)]
      (when (insta/failure? tree)
        (let [origin (get origins (dec (:line tree)))]
-         (throw (ex-info (str/replace (failure-message tree) #"^Parse error at line \d+" "Parse error")
+         (throw (ex-info (failure-message tree)
                          {:type :parse-error :origin origin :warnings warnings}))))
      {:tree tree :text text :origins origins :warnings warnings})))

@@ -231,6 +231,17 @@
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (= [4 4] (map :line (:warnings (ex-data e))))))))
 
+(deftest literal-continued-over-several-lines
+  (let [cols (fn [ind s] (str "      " ind s))
+        src (str/join "\n" [(cols " " "PROCEDURE DIVISION.")
+                            (cols " " (str "    DISPLAY \"" (apply str (repeat 52 "a"))))
+                            (cols "-" (str "    \"" (apply str (repeat 56 "b"))))
+                            (cols "*" " a comment between continuation lines")
+                            (cols "-" "    \"cc\".")])]
+    (testing "each continuation resumes after column 72 of the line before it"
+      (is (= (str "DISPLAY \"" (apply str (repeat 52 "a")) (apply str (repeat 56 "b")) "    cc\".")
+             (str/trim (first (filter #(str/includes? % "DISPLAY") (str/split-lines (:text (preprocess-source src)))))))))))
+
 (deftest examples-compile-without-warnings
   (doseq [f (.listFiles (io/file "examples"))
           :let [path (str f)]
@@ -766,3 +777,104 @@
       (is (= "PAYROLL" (.getValue (.getMainAttributes (.getManifest jf)) "Main-Class")))
       (is (some? (.getEntry jf "jobol/rt/Rt.class")))
       (is (some? (.getEntry jf "NET_PAY.class"))))))
+
+(deftest size-error
+  (is (= (str "SIZE 95\nOK 96\nDIV0 96\nROUNDED 0.0\nTRUNC 9.9\nPARTIAL 96 4\nIN IF\nELSE\n")
+         (run-src (free-program ["01 A PIC 99 VALUE 95." "01 B PIC 9V9 VALUE 0." "01 Z PIC 9 VALUE 0."]
+                                "    ADD 10 TO A ON SIZE ERROR DISPLAY \"SIZE \" A"
+                                "      NOT ON SIZE ERROR DISPLAY \"OK\" END-ADD"
+                                "    ADD 1 TO A SIZE ERROR DISPLAY \"SIZE\" NOT SIZE ERROR DISPLAY \"OK \" A END-ADD"
+                                "    DIVIDE Z INTO A ON SIZE ERROR DISPLAY \"DIV0 \" A."
+                                "    COMPUTE B ROUNDED = 9.96 ON SIZE ERROR DISPLAY \"ROUNDED \" B."
+                                "    COMPUTE B = 9.96 ON SIZE ERROR DISPLAY \"X\" NOT ON SIZE ERROR DISPLAY \"TRUNC \" B."
+                                "    ADD 4 TO A Z ON SIZE ERROR DISPLAY \"PARTIAL \" A \" \" Z."
+                                "    IF A > 0 ADD 10 TO A ON SIZE ERROR DISPLAY \"IN IF\" ELSE DISPLAY \"NO\"."
+                                "    IF A = 0 ADD 1 TO A ON SIZE ERROR DISPLAY \"NO\" ELSE DISPLAY \"ELSE\"."))))
+  (testing "a numeric-edited receiver is checked against its digit positions"
+    (is (= "SIZE\n 9.50\n"
+           (run-src (free-program ["01 E PIC Z9.99." "01 E2 PIC $$9.99."]
+                                  "    COMPUTE E = 100 ON SIZE ERROR DISPLAY \"SIZE\" END-COMPUTE"
+                                  "    COMPUTE E = 9.5 ON SIZE ERROR DISPLAY \"NO\" END-COMPUTE DISPLAY E.")))))
+  (testing "without the phrase, high-order digits are truncated as before"
+    (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
+
+(deftest next-sentence
+  (is (= "NEXT\nELSE\n"
+         (run-src (free-program ["01 A PIC 9 VALUE 1."]
+                                "    IF A = 1 NEXT SENTENCE ELSE DISPLAY \"NO\" END-IF DISPLAY \"SKIPPED\"."
+                                "    DISPLAY \"NEXT\"."
+                                "    IF A = 2 NEXT SENTENCE ELSE DISPLAY \"ELSE\"."
+                                "    PERFORM 3 TIMES IF A = 1 NEXT SENTENCE END-IF DISPLAY \"LOOP\" END-PERFORM.")))))
+
+(deftest all-literal
+  (is (= "ABABABA\nXYZX\nEQ\n[    ]\nAB\n3 A B\n"
+         (run-src (free-program ["01 X PIC X(7) VALUE ALL \"AB\"." "01 Y PIC X(4)." "01 N PIC 9 VALUE 0."
+                                 "01 P PIC X. 01 Q PIC X. 01 S PIC X(4) VALUE \"A**B\"."]
+                                "    DISPLAY X MOVE ALL \"XYZ\" TO Y DISPLAY Y"
+                                "    IF Y = ALL \"XYZ\" DISPLAY \"EQ\" END-IF"
+                                "    MOVE ALL SPACES TO Y DISPLAY \"[\" Y \"]\""
+                                "    DISPLAY ALL \"AB\""
+                                "    INSPECT X TALLYING N FOR ALL \"AB\""
+                                "    UNSTRING S DELIMITED BY ALL \"*\" INTO P Q"
+                                "    DISPLAY N \" \" P \" \" Q.")))))
+
+(deftest abbreviated-conditions
+  (is (= "1\n2\n3\n4\n5\n6\n"
+         (run-src (free-program ["01 A PIC 9 VALUE 5." "01 B PIC 9 VALUE 3." "01 F PIC 9 VALUE 1. 88 F-ON VALUE 1."]
+                                "    IF A = 1 OR 5 DISPLAY \"1\" END-IF"
+                                "    IF A > 1 AND < 9 DISPLAY \"2\" END-IF"
+                                "    IF A = 1 OR 2 OR 3 DISPLAY \"X\" ELSE DISPLAY \"3\" END-IF"
+                                "    IF A > B AND F-ON DISPLAY \"4\" END-IF"
+                                "    IF A = 7 OR B DISPLAY \"X\" ELSE DISPLAY \"5\" END-IF"
+                                "    IF A NOT = 1 AND 2 DISPLAY \"6\" END-IF.")))))
+
+(deftest sentence-scoped-statements
+  (testing "EVALUATE and SEARCH may end at the period"
+    (is (= "FIVE\n" (run-src (free-program ["01 A PIC 9 VALUE 5."]
+                                           "    EVALUATE A WHEN 5 DISPLAY \"FIVE\" WHEN OTHER DISPLAY \"OTHER\"."
+                                           "    GOBACK.")))))
+  (testing "ELSE pairs with the nearest IF, which then ends at the outer ELSE"
+    (is (= "INNER-ELSE\nOUTER-ELSE\n"
+           (run-src (free-program ["01 A PIC 9 VALUE 5." "01 B PIC 9 VALUE 3."]
+                                  "    IF A = 5 IF B = 4 DISPLAY \"X\" ELSE DISPLAY \"INNER-ELSE\""
+                                  "    ELSE DISPLAY \"NO\"."
+                                  "    IF A = 6 IF B = 3 DISPLAY \"X\" ELSE DISPLAY \"NO\""
+                                  "    ELSE DISPLAY \"OUTER-ELSE\"."))))))
+
+(deftest paragraphs-larger-than-a-method
+  (let [adds (fn [n] (repeat n "    ADD 1 TO N."))
+        src (apply free-program ["01 N PIC 9(5) VALUE 0." "01 M PIC 9 VALUE 0."]
+                   (concat ["MAIN-PARA."
+                            "    PERFORM BIG DISPLAY N"
+                            "    MOVE 0 TO N ADD 1 TO M"
+                            "    PERFORM BIG THRU AFTER-BIG DISPLAY N \" \" M"
+                            "    GO TO FINISH."
+                            "BIG."]
+                           (adds 1200)
+                           ["    IF M = 0 EXIT PARAGRAPH END-IF."]
+                           (adds 1200)
+                           ["AFTER-BIG."
+                            "    ADD 1 TO M."
+                            "FINISH."
+                            "    DISPLAY \"DONE\"."]))
+        compiled (c/compile-source src)
+        methods (count (filter #(str/starts-with? (.getName ^java.lang.reflect.Method %) "P$")
+                               (.getDeclaredMethods (c/load-class compiled))))]
+    (is (< 4 methods) "BIG is split over several methods")
+    (testing "PERFORM, THRU, EXIT PARAGRAPH and GO TO work across the split"
+      (is (= "01200\n02400 2\nDONE\n" (run-capturing compiled ""))))))
+
+(deftest parse-error-messages
+  (let [msg (fn [src] (try (c/compile-source src) nil
+                           (catch clojure.lang.ExceptionInfo e [(:type (ex-data e)) (:line (:origin (ex-data e))) (ex-message e)])))]
+    (testing "names the word, shows where, and lists what would have been accepted"
+      (let [src (free-program ["01 A PIC 9."] "    MOVE 1 TO A" "    DISPLAY A 2 \"X\" UPON.")
+            [type line m] (msg src)]
+        (is (= :parse-error type))
+        (is (= (inc (count (take-while #(not (str/includes? % "UPON")) (str/split-lines src)))) line))
+        (is (str/starts-with? m "Unexpected \".\"\n    DISPLAY A 2 \"X\" UPON.\n                        ^\nExpected a name"))))
+    (testing "statement verbs are summarized"
+      (is (re-find #"Expected .*\bOF\b.*, a statement$" (nth (msg (free-program ["01 A PIC 9."] "    MOVE 1 TO A 2.")) 2))))
+    (testing "a construct jobol does not support yet"
+      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3) JUSTIFIED RIGHT."] "    GOBACK.")) 2)
+                            "JUSTIFIED is not supported yet")))))
