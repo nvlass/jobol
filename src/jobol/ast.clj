@@ -148,6 +148,11 @@
    :indexed-by (fn [& names] {:indexed-by (vec names)})
    :integer parse-long
    :redefines (fn [w] {:redefines w})
+   :sign-clause (fn [pos & sep] {:sign {:leading (= pos "LEADING") :separate (boolean (seq sep))}})
+   :separate (constantly true)
+   :sync (constantly {})
+   :justified (constantly {:justified true})
+   :blank-zero (constantly {:blank-when-zero true})
    :usage (fn [k] (if (= k "INDEX") {:usage "COMP-5" :pic "S9(9)" :index true} {:usage k}))
    :usage-kind identity
 

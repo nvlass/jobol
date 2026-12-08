@@ -99,13 +99,15 @@ public final class Rt {
 
     // Numeric "len" arguments are (format << 24) | digits: format 0 = DISPLAY (zoned, digits = bytes),
     // 1 = COMP-3 packed decimal, 2 = COMP/BINARY (big-endian, truncated to the PICTURE's digits),
-    // 3 = COMP-5 (big-endian, truncated only by the binary size).
+    // 3 = COMP-5 (big-endian, truncated only by the binary size), and DISPLAY with SIGN LEADING:
+    // 4 = overpunched on the first digit, 5 = SEPARATE, 6 = TRAILING SEPARATE.
     private static final int DIGITS = 0xFFFFFF;
 
     public static int byteLen(int len) {
         int d = len & DIGITS;
         switch (len >>> 24) {
-            case 0: return d;
+            case 0: case 4: return d;
+            case 5: case 6: return d + 1;
             case 1: return d / 2 + 1;
             default: return d <= 4 ? 2 : d <= 9 ? 4 : 8;
         }
@@ -158,13 +160,17 @@ public final class Rt {
     }
 
     public static BigDecimal getNum(byte[] m, int off, int len, int scale, boolean signed) {
-        switch (len >>> 24) {
-            case 0: break;
+        int fmt = len >>> 24;
+        switch (fmt) {
+            case 0: case 4: case 5: case 6: break;
             case 1: return getPacked(m, off, len & DIGITS, scale, signed);
             default: return getBinary(m, off, byteLen(len), scale, signed);
         }
-        char[] d = new char[len];
+        len &= DIGITS;
         boolean neg = false;
+        if (fmt == 5) neg = m[off++] == '-';
+        else if (fmt == 6) neg = m[off + len] == '-';
+        char[] d = new char[len];
         for (int i = 0; i < len; i++) {
             int b = m[off + i] & 0xFF;
             if (b >= 'p' && b <= 'y') { neg = true; b -= 0x40; }
@@ -176,11 +182,16 @@ public final class Rt {
 
     public static void setNum(byte[] m, int off, int len, BigDecimal v, int scale, boolean signed, boolean rounded) {
         BigInteger u = v.setScale(scale, rounded ? RoundingMode.HALF_UP : RoundingMode.DOWN).unscaledValue();
-        switch (len >>> 24) {
-            case 0: break;
+        int fmt = len >>> 24;
+        switch (fmt) {
+            case 0: case 4: case 5: case 6: break;
             case 1: setPacked(m, off, len & DIGITS, u, signed); return;
-            default: setBinary(m, off, len & DIGITS, u, signed, (len >>> 24) == 2); return;
+            default: setBinary(m, off, len & DIGITS, u, signed, fmt == 2); return;
         }
+        len &= DIGITS;
+        int signAt = -1;
+        if (fmt == 5) signAt = off++;
+        else if (fmt == 6) signAt = off + len;
         String digits = u.abs().toString();
         if (digits.length() > len) digits = digits.substring(digits.length() - len);
         int pad = len - digits.length();
@@ -191,7 +202,36 @@ public final class Rt {
             if (c != '0') nonZero = true;
             m[off + pad + i] = (byte) c;
         }
-        if (signed && u.signum() < 0 && nonZero) m[off + len - 1] += 0x40;
+        boolean neg = signed && u.signum() < 0 && nonZero;
+        if (signAt >= 0) m[signAt] = (byte) (neg ? '-' : '+');
+        else if (neg) m[fmt == 4 ? off : off + len - 1] += 0x40;
+    }
+
+    public static void setNumBlankWhenZero(byte[] m, int off, int len, BigDecimal v, int scale, boolean signed, boolean rounded) {
+        if (v.setScale(scale, rounded ? RoundingMode.HALF_UP : RoundingMode.DOWN).signum() == 0) fill(m, off, len, " ");
+        else setNum(m, off, len, v, scale, signed, rounded);
+    }
+
+    public static void setStrRight(byte[] m, int off, int len, String s) {
+        len = byteLen(len);
+        byte[] b = s.getBytes(StandardCharsets.ISO_8859_1);
+        int n = Math.min(len, b.length);
+        System.arraycopy(b, b.length - n, m, off + len - n, n);
+        for (int i = 0; i < len - n; i++) m[off + i] = ' ';
+    }
+
+    // An alphanumeric-edited item: the source's characters go into the X, A and 9 positions, and
+    // B, 0 and / are inserted as space, zero and slash.
+    public static void setAlnumEdited(byte[] m, int off, int len, String s, String mask) {
+        StringBuilder out = new StringBuilder(mask.length());
+        int si = 0;
+        for (int i = 0; i < mask.length(); i++) {
+            char c = mask.charAt(i);
+            if (c == 'B') out.append(' ');
+            else if (c == '0' || c == '/') out.append(c);
+            else out.append(si < s.length() ? s.charAt(si++) : ' ');
+        }
+        setStr(m, off, len, out.toString());
     }
 
     public static String getStr(byte[] m, int off, int len) {
@@ -225,12 +265,20 @@ public final class Rt {
         StringBuilder sb = new StringBuilder(len + 2);
         if (signed) sb.append(v.signum() < 0 ? '-' : '+');
         String d = pad(v.unscaledValue().abs().toString(), len);
-        if (scale > 0) sb.append(d, 0, len - scale).append('.').append(d, len - scale, len);
-        else sb.append(d);
+        if (scale > len) sb.append('.').append("0".repeat(scale - len)).append(d);
+        else if (scale > 0) sb.append(d, 0, len - scale).append('.').append(d, len - scale, len);
+        else sb.append(d).append("0".repeat(-scale));
         return sb.toString();
     }
 
+    // A P-scaled integer (99PPP) has a negative scale; its P positions are zeros here.
+    public static String displayBlankWhenZero(byte[] m, int off, int len, int scale, boolean signed) {
+        String s = getStr(m, off, len);
+        return s.isBlank() ? s : displayNum(m, off, len, scale, signed);
+    }
+
     public static String numToStr(BigDecimal v, int digits) {
+        if (v.scale() < 0) v = v.setScale(0);
         return pad(v.unscaledValue().abs().toString(), digits);
     }
 
@@ -251,6 +299,15 @@ public final class Rt {
 
     public static void setEdited(byte[] m, int off, int len, BigDecimal v, String mask) {
         setStr(m, off, len, edit(v, mask));
+    }
+
+    public static BigDecimal round(BigDecimal v, int scale) {
+        return v.setScale(scale, RoundingMode.HALF_UP);
+    }
+
+    public static void setEditedBlankWhenZero(byte[] m, int off, int len, BigDecimal v, String mask) {
+        String e = edit(v, mask);
+        setStr(m, off, len, strToNum(e).signum() == 0 ? "" : e);
     }
 
     public static String edit(BigDecimal v, String mask) {
@@ -337,11 +394,11 @@ public final class Rt {
                     }
                     case ',':
                         if (sig) out.append(',');
-                        else { if (inFloat) floatSlot = out.length(); out.append(fillCh); }
+                        else { if (floatSlot >= 0) floatSlot = out.length(); out.append(fillCh); }
                         break;
                     case '.': place(); out.append('.'); break;
                     case 'V': place(); break;
-                    case 'B': out.append(' '); break;
+                    case 'B': if (!sig && floatSlot >= 0) floatSlot = out.length(); out.append(' '); break;
                     case '+': out.append(neg ? '-' : '+'); break;
                     case '-': out.append(neg ? '-' : ' '); break;
                     case 'C':
@@ -404,14 +461,21 @@ public final class Rt {
         return 0;
     }
 
-    public static boolean isNumeric(String s, boolean signed) {
+    public static boolean isNumeric(String s, boolean signed, int len) {
         if (s.isEmpty()) return false;
-        for (int i = 0; i < s.length(); i++) {
+        int fmt = signed ? len >>> 24 : 0;
+        int first = 0, last = s.length() - 1;
+        if (fmt == 5 || fmt == 6) {
+            char c = s.charAt(fmt == 5 ? first++ : last--);
+            if (c != '+' && c != '-') return false;
+        }
+        int punch = !signed || fmt >= 5 ? -1 : fmt == 4 ? first : last;
+        for (int i = first; i <= last; i++) {
             char c = s.charAt(i);
-            boolean ok = (c >= '0' && c <= '9') || (signed && i == s.length() - 1 && c >= 'p' && c <= 'y');
+            boolean ok = (c >= '0' && c <= '9') || (i == punch && c >= 'p' && c <= 'y');
             if (!ok) return false;
         }
-        return true;
+        return last >= first;
     }
 
     public static boolean isAlphabetic(String s) {

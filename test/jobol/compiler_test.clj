@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [jobol.compiler :as c]
+            [jobol.data :as data]
             [jobol.preprocess :refer [preprocess preprocess-source]]
             [jobol.repl :as cob])
   (:import [jobol.rt Program Rt]))
@@ -795,8 +796,48 @@
            (run-src (free-program ["01 E PIC Z9.99." "01 E2 PIC $$9.99."]
                                   "    COMPUTE E = 100 ON SIZE ERROR DISPLAY \"SIZE\" END-COMPUTE"
                                   "    COMPUTE E = 9.5 ON SIZE ERROR DISPLAY \"NO\" END-COMPUTE DISPLAY E.")))))
+  (testing "the result is computed once, before any receiver changes"
+    (is (= "05 08 05|08 06\n"
+           (run-src (free-program ["01 A PIC 99 VALUE 10." "01 B PIC 99." "01 C PIC 99." "01 D PIC 99 VALUE 2."]
+                                  "    DIVIDE 2 INTO A GIVING B A C ON SIZE ERROR DISPLAY \"NO\" END-DIVIDE"
+                                  "    MOVE 4 TO A ADD A TO A D DISPLAY B \" \" A \" \" C \"|\" A \" \" D.")))))
   (testing "without the phrase, high-order digits are truncated as before"
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
+
+(deftest data-clauses
+  (testing "SIGN LEADING / TRAILING, SEPARATE or not, also inherited from a group"
+    (is (= "-05|05-|p5|-3\n-04 -04 +01 Y\n"
+           (run-src (free-program ["01 G1." "  05 L PIC S99 SIGN LEADING SEPARATE CHARACTER."
+                                   "01 G2." "  05 T PIC S99 SIGN IS TRAILING SEPARATE."
+                                   "01 G3." "  05 O PIC S99 LEADING."
+                                   "01 G4 SIGN LEADING SEPARATE." "  05 X PIC S9."]
+                                  "    MOVE -5 TO L T O MOVE -3 TO X"
+                                  "    DISPLAY G1 \"|\" G2 \"|\" G3 \"|\" G4"
+                                  "    ADD 1 TO L T COMPUTE O = O + 6"
+                                  "    DISPLAY L \" \" T \" \" O \" \" WITH NO ADVANCING"
+                                  "    IF L IS NUMERIC AND T IS NUMERIC AND O NUMERIC AND G2 NOT NUMERIC DISPLAY \"Y\"."))))
+    (is (= 3 (:size (first (get-in (data/analyze [{:level 1 :name "A" :pic "S99" :sign {:leading true :separate true}}])
+                                   [:by-name "A"]))))))
+  (testing "JUSTIFIED RIGHT and BLANK WHEN ZERO"
+    (is (= "[   AB][CDEFG][   ][      ][005][  5.00][AB]\n"
+           (run-src (free-program ["01 J PIC X(5) JUST RIGHT." "01 K PIC X(5) JUSTIFIED."
+                                   "01 B PIC 9(3) BLANK WHEN ZERO." "01 E PIC ZZ9.99 BLANK ZERO."
+                                   "01 B2 PIC 9(3) BLANK WHEN ZEROS." "01 E2 PIC ZZ9.99 BLANK WHEN ZERO."
+                                   "01 J2 PIC X(5) JUSTIFIED RIGHT."]
+                                  "    MOVE \"AB\" TO J MOVE \"ABCDEFG\" TO K MOVE 0 TO B E MOVE 5 TO B2 E2"
+                                  "    MOVE \"ABC\" TO J2(1:2)"
+                                  "    DISPLAY \"[\" J \"][\" K \"][\" B \"][\" E \"][\" B2 \"][\" E2 \"][\" J2(1:2) \"]\".")))))
+  (testing "P scaling positions"
+    (is (= "12000 12001 +.0012 12000 \n"
+           (run-src (free-program ["01 P1 PIC 99PPP." "01 P2 PIC SVPP99." "01 P3 PIC SP(2)99." "01 N PIC 9(5)."
+                                   "01 X PIC X(6)."]
+                                  "    MOVE 12345 TO P1 MOVE .00123 TO P2 MOVE .0012 TO P3"
+                                  "    COMPUTE N = P1 + 1 MOVE P1 TO X"
+                                  "    IF P2 = P3 DISPLAY P1 \" \" N \" \" P2 \" \" X.")))))
+  (testing "alphanumeric editing and SYNCHRONIZED"
+    (is (= "AB CD/EF|0A\n"
+           (run-src (free-program ["01 AE PIC XXBXX/XX." "01 A0 PIC 0X." "01 S PIC 9(4) COMP SYNC LEFT."]
+                                  "    MOVE \"ABCDEF\" TO AE MOVE \"AB\" TO A0 DISPLAY AE \"|\" A0."))))))
 
 (deftest next-sentence
   (is (= "NEXT\nELSE\n"
@@ -876,5 +917,5 @@
     (testing "statement verbs are summarized"
       (is (re-find #"Expected .*\bOF\b.*, a statement$" (nth (msg (free-program ["01 A PIC 9."] "    MOVE 1 TO A 2.")) 2))))
     (testing "a construct jobol does not support yet"
-      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3) JUSTIFIED RIGHT."] "    GOBACK.")) 2)
-                            "JUSTIFIED is not supported yet")))))
+      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3).", "66 B RENAMES A."] "    GOBACK.")) 2)
+                            "RENAMES is not supported yet")))))

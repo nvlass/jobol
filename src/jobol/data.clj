@@ -8,17 +8,26 @@
   (str/replace pic #"(.)\((\d+)\)" (fn [[_ c n]] (apply str (repeat (parse-long n) c)))))
 
 (defn classify-pic [pic]
-  (let [p (expand-pic pic)]
+  (let [p (expand-pic pic)
+        digits (count (filter #{\9} p))
+        signed (str/starts-with? p "S")]
     (cond
-      (and (re-matches #"S?9*(V9*)?" p) (str/includes? p "9"))
+      (and (re-matches #"S?9*(V9*)?" p) (pos? digits))
       (let [[int-part frac] (str/split (str/replace p "S" "") #"V" 2)]
-        {:kind :numeric
-         :signed (str/starts-with? p "S")
-         :scale (count frac)
-         :size (+ (count int-part) (count frac))})
+        {:kind :numeric :signed signed :scale (count frac) :size (+ (count int-part) (count frac))})
+
+      ;; P is a digit position that is not stored: 99PPP holds thousands, PPP99 or VPPP99 hundred-thousandths.
+      (re-matches #"S?V?P+9+" p)
+      {:kind :numeric :signed signed :scale (+ (count (filter #{\P} p)) digits) :size digits}
+
+      (re-matches #"S?9+P+V?" p)
+      {:kind :numeric :signed signed :scale (- (count (filter #{\P} p))) :size digits}
 
       (re-matches #"[XA9]+" p)
       {:kind :alnum :size (count p)}
+
+      (re-matches #"[XA9B0/]*[XA][XA9B0/]*" p)
+      {:kind :alnum :alnum-mask p :size (count p)}
 
       (re-matches #"(?:[9ZV.,$+\-*B0/]|CR|DB)+" p)
       {:kind :edited :mask p :size (count (str/replace p #"[VSP]" ""))}
@@ -33,12 +42,18 @@
 
 (defn- binary-bytes [digits] (cond (<= digits 4) 2 (<= digits 9) 4 :else 8))
 
+(defn- sign-format
+  "The DISPLAY format of a signed item with a SIGN clause (see Rt.byteLen)."
+  [{:keys [leading separate]}]
+  (cond (and leading separate) 5 leading 4 separate 6 :else 0))
+
 (defn- apply-usage
-  "Numeric items get :digits, :format (0 display, 1 packed, 2 binary, 3 native binary) and their
-  real byte :size."
+  "Numeric items get :digits, :format (0 display, 1 packed, 2 binary, 3 native binary, 4-6 display
+  with a SIGN clause) and their real byte :size."
   [n info]
   (let [usage (:usage n "DISPLAY")
-        fmt (usage-format usage)]
+        fmt (usage-format usage)
+        fmt (if (and (= 0 fmt) (:sign n) (:signed info)) (sign-format (:sign n)) fmt)]
     (cond
       (nil? fmt) (fail (str "USAGE " usage " (floating point) is not supported, item " (:name n)) {:name (:name n)})
       (not= :numeric (:kind info)) (if (zero? fmt)
@@ -47,12 +62,14 @@
       :else (let [d (:size info)]
               (when (and (pos? fmt) (> d 18))
                 (fail (str "USAGE " usage " supports at most 18 digits, item " (:name n)) {:name (:name n)}))
+              (when (and (:blank-when-zero n) (pos? fmt))
+                (fail (str "BLANK WHEN ZERO needs USAGE DISPLAY, item " (:name n)) {:name (:name n)}))
               (assoc info :digits d :format fmt
-                     :size (case (int fmt) 0 d 1 (inc (quot d 2)) (binary-bytes d)))))))
+                     :size (case (int fmt) (0 4) d (5 6) (inc d) 1 (inc (quot d 2)) (binary-bytes d)))))))
 
 (defn num-len
-  "The length argument the runtime's numeric routines take: (format << 24) | digits. For DISPLAY
-  items this is simply the size, so it doubles as a byte length."
+  "The length argument the runtime's numeric routines take: (format << 24) | digits. The runtime's
+  string routines take it too, as a byte length (Rt.byteLen)."
   [n]
   (if (= :numeric (:kind n))
     (bit-or (bit-shift-left (:format n 0) 24) (:digits n (:size n)))
@@ -90,9 +107,11 @@
           (loop [[k & ks] kids, nodes nodes, cur offset, done []]
             (if (nil? k)
               (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
-              (let [nodes (if (and (:usage n) (not (:usage (nodes k))))
-                            (assoc-in nodes [k :usage] (:usage n))
-                            nodes)
+              (let [nodes (reduce (fn [nodes clause]
+                                    (if (and (clause n) (not (clause (nodes k))))
+                                      (assoc-in nodes [k clause] (clause n))
+                                      nodes))
+                                  nodes [:usage :sign])
                     kn (nodes k)
                     fd-sibling (when (:fd kn) (some #(when (= (:fd kn) (:fd (nodes %))) %) done))
                     start (cond (:redefines kn) (sibling-offset nodes done (:redefines kn))

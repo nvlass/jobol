@@ -168,7 +168,7 @@
             (insn ctx Opcodes/IMUL)
             (insn ctx Opcodes/IADD))
         (push-int ctx (data/num-len n))))
-    n))
+    (if (:refmod ref) (dissoc n :justified :alnum-mask :blank-when-zero) n)))
 
 (defn- emit-num
   "Pushes a BigDecimal."
@@ -223,10 +223,10 @@
                    (and (= mode :display) (:index n))
                    (do (rt ctx "getNum" (str "([BIIIZ)" BD)) (bd-call ctx "toPlainString" (str "()" STR)))
                    (= mode :display)
-                   (rt ctx "displayNum" (str "([BIIIZ)" STR))
+                   (rt ctx (if (:blank-when-zero n) "displayBlankWhenZero" "displayNum") (str "([BIIIZ)" STR))
                    :else
                    (do (rt ctx "getNum" (str "([BIIIZ)" BD))
-                       (push-int ctx (:digits n))
+                       (push-int ctx (+ (:digits n) (max 0 (- (:scale n)))))
                        (rt ctx "numToStr" (str "(" BD "I)" STR)))))
              (rt ctx "getStr" (str "([BII)" STR))))))
 
@@ -258,6 +258,22 @@
             :str-num (rt ctx "strNumFn" (str "(" STR "[" STR ")" BD))
             :str-str (rt ctx "strFn" (str "(" STR "[" STR ")" STR)))))))
 
+(defn- edited-digits
+  "[digits scale] of a numeric-edited mask: digit positions, a floating $ + - string counting one less."
+  [mask]
+  (let [[int-part frac] (str/split (str/replace mask #"CR|DB" "") #"[.V]" 2)
+        positions (fn [s] (+ (count (re-seq #"[9Z*]" s))
+                             (reduce + (for [c "$+-"] (max 0 (dec (count (filter #{c} s))))))))]
+    [(+ (positions int-part) (positions (or frac ""))) (positions (or frac ""))]))
+
+(defn- store-alnum
+  "Stack: mem off len String. Applies JUSTIFIED RIGHT and alphanumeric editing."
+  [ctx n]
+  (cond
+    (:alnum-mask n) (do (ldc ctx (:alnum-mask n)) (rt ctx "setAlnumEdited" (str "([BII" STR STR ")V")))
+    (:justified n) (rt ctx "setStrRight" (str "([BII" STR ")V"))
+    :else (rt ctx "setStr" (str "([BII" STR ")V"))))
+
 (defn- store-num
   "Stack: mem off len BigDecimal."
   [ctx n k rounded]
@@ -265,20 +281,23 @@
     :numeric (do (push-int ctx (:scale n))
                  (push-bool ctx (:signed n))
                  (push-bool ctx rounded)
-                 (rt ctx "setNum" (str "([BII" BD "IZZ)V")))
-    :edited (do (ldc ctx (:mask n))
-                (rt ctx "setEdited" (str "([BII" BD STR ")V")))
+                 (rt ctx (if (:blank-when-zero n) "setNumBlankWhenZero" "setNum") (str "([BII" BD "IZZ)V")))
+    :edited (do (when rounded
+                  (push-int ctx (second (edited-digits (:mask n))))
+                  (rt ctx "round" (str "(" BD "I)" BD)))
+                (ldc ctx (:mask n))
+                (rt ctx (if (:blank-when-zero n) "setEditedBlankWhenZero" "setEdited") (str "([BII" BD STR ")V")))
     (do (push-int ctx 0)
         (rt ctx "numToStr" (str "(" BD "I)" STR))
-        (rt ctx "setStr" (str "([BII" STR ")V")))))
+        (store-alnum ctx n))))
 
 (defn- store-str
   "Stack: mem off len String."
   [ctx n k]
-  (if (= k :numeric)
+  (if (#{:numeric :edited} k)
     (do (rt ctx "strToNum" (str "(" STR ")" BD))
         (store-num ctx n k false))
-    (rt ctx "setStr" (str "([BII" STR ")V"))))
+    (store-alnum ctx n)))
 
 (defn- gen-move [ctx src dst]
   (let [sk (kind ctx src)
@@ -288,7 +307,11 @@
       (= sk :fig)
       (if (and (= :zero (:v src)) (#{:numeric :edited} dk))
         (do (push-zero ctx) (store-num ctx n dk false))
-        (do (ldc ctx (data/fig-pattern src)) (rt ctx "fill" (str "([BII" STR ")V"))))
+        (if-let [mask (:alnum-mask n)]
+          (let [p (data/fig-pattern src)]
+            (ldc ctx (subs (apply str (repeat (count mask) p)) 0 (count mask)))
+            (store-alnum ctx n))
+          (do (ldc ctx (data/fig-pattern src)) (rt ctx "fill" (str "([BII" STR ")V")))))
 
       (and (= sk :numeric) (#{:numeric :edited} dk))
       (do (emit-num ctx src) (store-num ctx n dk false))
@@ -301,14 +324,6 @@
   (let [n (emit-loc ctx dst)]
     (emit-num ctx expr)
     (store-num ctx n (field-kind n dst) rounded)))
-
-(defn- edited-digits
-  "[digits scale] of a numeric-edited mask: digit positions, a floating $ + - string counting one less."
-  [mask]
-  (let [[int-part frac] (str/split (str/replace mask #"CR|DB" "") #"[.V]" 2)
-        positions (fn [s] (+ (count (re-seq #"[9Z*]" s))
-                             (reduce + (for [c "$+-"] (max 0 (dec (count (filter #{c} s))))))))]
-    [(+ (positions int-part) (positions (or frac ""))) (positions (or frac ""))]))
 
 (defn- gen-size-checked-assign
   "An assignment under ON SIZE ERROR: when the result does not fit the receiver, or dividing by zero,
@@ -408,7 +423,8 @@
              (emit-str ctx (:ref c) :raw)
              (case (:class c)
                :numeric (do (push-bool ctx (and (:signed n) (not (:refmod (:ref c)))))
-                            (rt ctx "isNumeric" (str "(" STR "Z)Z")))
+                            (push-int ctx (data/num-len n))
+                            (rt ctx "isNumeric" (str "(" STR "ZI)Z")))
                :alphabetic (rt ctx "isAlphabetic" (str "(" STR ")Z")))
              (jump ctx (if (= jump-if (not (:negated c))) Opcodes/IFNE Opcodes/IFEQ) target))))
 
@@ -1090,7 +1106,7 @@
   (let [items (for [g groups, src (:sources g)] [src (:delim g)])
         r (new-local ctx :int)]
     (emit-loc ctx target)
-    (push-array ctx "java/lang/String" (map first items) #(emit-str ctx % :move))
+    (push-array ctx "java/lang/String" (map first items) #(emit-str ctx % (if (= :ref (:t %)) :raw :move)))
     (push-array ctx "java/lang/String" (map second items)
                 #(if (= :size %) (insn ctx Opcodes/ACONST_NULL) (emit-str ctx % :move)))
     (push-pointer ctx pointer)
@@ -1196,15 +1212,51 @@
           (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "replace" (str "()" STR) false)
           (rt ctx "setStr" (str "([BII" STR ")V")))))))
 
+(defn- shared-operand
+  "The part of an arithmetic statement's result that is the same for every receiver: all of it after
+  GIVING, or the operand combined with each receiver (ADD x TO a b). COBOL computes it once, before
+  any receiver changes."
+  [assigns]
+  (let [part (fn [{:keys [dst expr]}]
+               (cond (not= :bin (:t expr)) expr
+                     (= dst (:r expr)) (:l expr)
+                     (= dst (:l expr)) (:r expr)
+                     :else expr))
+        parts (if (apply = (map :expr assigns)) (map :expr assigns) (map part assigns))]
+    (when (and (next assigns) (apply = parts) (#{:ref :bin :neg :fn} (:t (first parts))))
+      (first parts))))
+
+(defn- substitute [x from to]
+  (cond (= x from) to
+        (= :bin (:t x)) (-> x (update :l substitute from to) (update :r substitute from to))
+        :else x))
+
 (defn- gen-compute [ctx {:keys [assigns remainder on-size-error not-on-size-error]}]
-  (let [rem-assign (when-let [{:keys [ref dividend divisor]} remainder]
+  (let [shared (shared-operand assigns)
+        local (when shared {:t :local :idx (new-local ctx :obj) :kind :numeric})
+        assigns (if shared (mapv #(update % :expr substitute shared local) assigns) assigns)
+        rem-assign (when-let [{:keys [ref dividend divisor]} remainder]
                      {:dst ref
                       :expr {:t :bin :op :sub :l dividend
-                             :r {:t :bin :op :mul :l (:dst (first assigns)) :r divisor}}})]
+                             :r {:t :bin :op :mul :l (:dst (first assigns)) :r divisor}}})
+        eval-shared #(when shared (emit-num ctx shared) (var-insn ctx Opcodes/ASTORE (:idx local)))]
     (if (or on-size-error not-on-size-error)
-      (let [flag (new-local ctx :int)]
+      (let [flag (new-local ctx :int)
+            start (Label.) end (Label.) handler (Label.) stores (Label.) done (Label.)]
         (push-int ctx 0)
         (var-insn ctx Opcodes/ISTORE flag)
+        (when shared
+          (.visitTryCatchBlock (mv ctx) start end handler "java/lang/ArithmeticException")
+          (mark ctx start)
+          (eval-shared)
+          (mark ctx end)
+          (jump ctx Opcodes/GOTO stores)
+          (mark ctx handler)
+          (insn ctx Opcodes/POP)
+          (push-int ctx 1)
+          (var-insn ctx Opcodes/ISTORE flag)
+          (jump ctx Opcodes/GOTO done)
+          (mark ctx stores))
         (doseq [a assigns] (gen-size-checked-assign ctx a flag))
         (when rem-assign
           (let [skip (Label.)]
@@ -1212,8 +1264,10 @@
             (jump ctx Opcodes/IFNE skip)
             (gen-size-checked-assign ctx rem-assign flag)
             (mark ctx skip)))
+        (mark ctx done)
         (gen-overflow ctx #(var-insn ctx Opcodes/ILOAD flag) on-size-error not-on-size-error))
-      (do (doseq [a assigns] (gen-assign ctx a))
+      (do (eval-shared)
+          (doseq [a assigns] (gen-assign ctx a))
           (when rem-assign (gen-assign ctx rem-assign))))))
 
 (defn- gen-stmt* [ctx s]
