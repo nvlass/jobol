@@ -864,3 +864,17 @@
     (testing "PERFORM, THRU, EXIT PARAGRAPH and GO TO work across the split"
       (is (= "01200\n02400 2\nDONE\n" (run-capturing compiled ""))))))
 
+(deftest parse-error-messages
+  (let [msg (fn [src] (try (c/compile-source src) nil
+                           (catch clojure.lang.ExceptionInfo e [(:type (ex-data e)) (:line (:origin (ex-data e))) (ex-message e)])))]
+    (testing "names the word, shows where, and lists what would have been accepted"
+      (let [src (free-program ["01 A PIC 9."] "    MOVE 1 TO A" "    DISPLAY A 2 \"X\" UPON.")
+            [type line m] (msg src)]
+        (is (= :parse-error type))
+        (is (= (inc (count (take-while #(not (str/includes? % "UPON")) (str/split-lines src)))) line))
+        (is (str/starts-with? m "Unexpected \".\"\n    DISPLAY A 2 \"X\" UPON.\n                        ^\nExpected a name"))))
+    (testing "statement verbs are summarized"
+      (is (re-find #"Expected .*\bOF\b.*, a statement$" (nth (msg (free-program ["01 A PIC 9."] "    MOVE 1 TO A 2.")) 2))))
+    (testing "a construct jobol does not support yet"
+      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3) JUSTIFIED RIGHT."] "    GOBACK.")) 2)
+                            "JUSTIFIED is not supported yet")))))
