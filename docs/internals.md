@@ -39,11 +39,15 @@ public final class PAYROLL {
     public static int call(byte[][] bufs, int[] offs);  // entry for CALL; returns RETURN-CODE
     public static void reset();                  // close files, restore the initial image
     public static void main(String[] args);      // run(), exit with RETURN-CODE
-    private static void body();                  // all paragraphs
+    private static void body();                  // run$(0, -1): the procedure division from the top
+    private static int run$(int start, int end); // runs paragraph methods (below)
+    private static int P$0(); ...                // one per paragraph, or per part of a long one
 }
 ```
 
-**PERFORM.** All paragraphs go into one method, `body()`, so that control can fall from one paragraph into the next as COBOL requires. `PERFORM X THRU Y` pushes two numbers onto a small `int[]` stack: the procedure whose end returns, and where to return to. Then it jumps to `X`. At the end of every paragraph and section the generated code checks whether the top of the stack names that paragraph; if so, it pops and jumps back through a `lookupswitch`, and otherwise falls through. That makes `GO TO` out of a performed range, `THRU` and overlapping performs behave as on a real COBOL system.
+**Paragraphs and PERFORM.** Each paragraph is a method `P$n()` (a section's leading sentences count as an unnamed paragraph). A paragraph too long for one JVM method, which may hold 64 KB of bytecode, is split between sentences into several methods that follow each other; `chunk-weight` in `codegen.clj` sets the size, counted in AST nodes. A paragraph method returns where control goes next: a paragraph number after `GO TO`, `-1` after `GOBACK`, or `-2 - n` when it falls off the end of paragraph `n`.
+
+`run$(start, end)` is the loop that calls them. It starts at paragraph `start`, follows `GO TO`s, and on falling off the end of a paragraph either returns (that paragraph is `end`) or goes on to the next one, so control falls from paragraph to paragraph as COBOL requires. `PERFORM X THRU Y` is a call `run$(first method of X, last method of Y)`, with the Java stack as the PERFORM stack: only the innermost PERFORM's end is checked, which is what makes `GO TO` out of a performed range, `THRU` and overlapping performs behave as on a real COBOL system. `-1` coming back from `run$` (the program ended inside the performed range) is passed straight up. `body()` is `run$(0, -1)`; running off the last paragraph before the declaratives ends the program.
 
 **CALL.** Arguments travel as two arrays: a buffer and an offset for each one. `BY REFERENCE` passes the caller's own `WS` and the item's offset, `BY CONTENT` a fresh copy. In the called program, each `LINKAGE SECTION` 01 item is a static `(byte[], int)` pair, and every access to a linkage item goes through it. When a program is not being called, the pair points into its own `WS`, so it can also be run on its own. `STOP RUN` throws `StopRun`: each `call()` on the way up closes that program's files and passes it on, and the `run()` that started everything catches it.
 

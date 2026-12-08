@@ -841,3 +841,26 @@
                                   "    IF A = 6 IF B = 3 DISPLAY \"X\" ELSE DISPLAY \"NO\""
                                   "    ELSE DISPLAY \"OUTER-ELSE\"."))))))
 
+(deftest paragraphs-larger-than-a-method
+  (let [adds (fn [n] (repeat n "    ADD 1 TO N."))
+        src (apply free-program ["01 N PIC 9(5) VALUE 0." "01 M PIC 9 VALUE 0."]
+                   (concat ["MAIN-PARA."
+                            "    PERFORM BIG DISPLAY N"
+                            "    MOVE 0 TO N ADD 1 TO M"
+                            "    PERFORM BIG THRU AFTER-BIG DISPLAY N \" \" M"
+                            "    GO TO FINISH."
+                            "BIG."]
+                           (adds 1200)
+                           ["    IF M = 0 EXIT PARAGRAPH END-IF."]
+                           (adds 1200)
+                           ["AFTER-BIG."
+                            "    ADD 1 TO M."
+                            "FINISH."
+                            "    DISPLAY \"DONE\"."]))
+        compiled (c/compile-source src)
+        methods (count (filter #(str/starts-with? (.getName ^java.lang.reflect.Method %) "P$")
+                               (.getDeclaredMethods (c/load-class compiled))))]
+    (is (< 4 methods) "BIG is split over several methods")
+    (testing "PERFORM, THRU, EXIT PARAGRAPH and GO TO work across the split"
+      (is (= "01200\n02400 2\nDONE\n" (run-capturing compiled ""))))))
+

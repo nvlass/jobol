@@ -55,7 +55,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 
   Without their `END-` words, `IF`, `EVALUATE`, `SEARCH` and statements with `AT END`, `INVALID KEY`, `SIZE ERROR`, `OVERFLOW` or `EXCEPTION` phrases end at the period, or where the statement around them continues: at its `ELSE`, `WHEN` (not for `EVALUATE` and `SEARCH`, which have `WHEN`s of their own) or `END-` word. An `ELSE` belongs to the nearest `IF` that has none, so `IF A IF B X ELSE Y ELSE Z.` works as in COBOL-85.
 
-  `PERFORM` follows real COBOL rules, which matter in old code: control falls through from one paragraph into the next; `PERFORM A THRU B` runs everything between them; a `GO TO` out of a performed range works; a range performed while it is already active is caught as an error.
+  `PERFORM` follows real COBOL rules, which matter in old code: control falls through from one paragraph into the next; `PERFORM A THRU B` runs everything between them; a `GO TO` out of a performed range works. A range performed from inside itself runs as a nested `PERFORM`; one that never stops ends the run with a Java `StackOverflowError`.
 - **Strings:** `STRING … DELIMITED BY SIZE|x … INTO … [WITH POINTER p] [ON OVERFLOW …] [NOT ON OVERFLOW …]`; `UNSTRING … [DELIMITED BY [ALL] x [OR [ALL] y …]] INTO r [DELIMITER IN d] [COUNT IN c] … [WITH POINTER p] [TALLYING IN t] [ON OVERFLOW …]`; `INSPECT … TALLYING | REPLACING | TALLYING … REPLACING | CONVERTING … TO …` with `CHARACTERS`, `ALL`, `LEADING`, `FIRST` and `BEFORE`/`AFTER INITIAL`.
 
   INSPECT makes one left-to-right scan in which, at each position, the first clause that matches wins. So in `TALLYING A FOR ALL "X" B FOR CHARACTERS`, characters counted for `A` are not also counted for `B`.

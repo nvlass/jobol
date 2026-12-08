@@ -51,7 +51,7 @@ From the REPL:
 ## What it covers
 
 - **Data:** levels 01–49/77/88, `PIC` with editing, `VALUE`, `OCCURS` (with `DEPENDING ON`, keys and index names), `REDEFINES`; `DISPLAY`, `COMP-3` and binary usages in their real byte layouts.
-- **Procedure:** arithmetic verbs and `COMPUTE` with `ON SIZE ERROR`, `IF`/`EVALUATE`, abbreviated conditions (`A = 1 OR 2`), every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`, `NEXT SENTENCE`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions.
+- **Procedure:** arithmetic verbs and `COMPUTE` with `ON SIZE ERROR`, `IF`/`EVALUATE`, abbreviated conditions (`A = 1 OR 2`), every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`, `NEXT SENTENCE`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions. Paragraphs of any length (each is its own JVM method, split further when it would pass the 64 KB limit).
 - **Programs:** several per source file, `CALL … USING` with `LINKAGE SECTION`, `RETURN-CODE` (also the exit status), `CANCEL`.
 - **Files:** line/record sequential, `RELATIVE`, `INDEXED` with alternate keys, `FILE STATUS`, `DECLARATIVES`, `SORT`/`MERGE`.
 - **Screens:** `DISPLAY`/`ACCEPT … AT` with attributes, on an ANSI terminal, as plain lines, or on a virtual screen you can inspect.
