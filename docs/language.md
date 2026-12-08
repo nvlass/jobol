@@ -14,7 +14,16 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 ## Identification and environment
 
 - `PROGRAM-ID. name.` (a word or a literal). `AUTHOR`, `DATE-WRITTEN` and the like are accepted and ignored.
-- `CONFIGURATION SECTION` is skipped entirely, so `SPECIAL-NAMES` settings such as `DECIMAL-POINT IS COMMA` have **no effect**.
+- `SOURCE-COMPUTER` and `OBJECT-COMPUTER` are accepted and ignored, except `PROGRAM COLLATING SEQUENCE IS alphabet` in `OBJECT-COMPUTER`.
+- **`SPECIAL-NAMES`:**
+  - `DECIMAL-POINT IS COMMA` swaps the roles of `.` and `,` in numeric literals (`1,5`), in `PICTURE` strings, in editing and de-editing, and in `DISPLAY`.
+  - `CURRENCY SIGN IS "x" [WITH PICTURE SYMBOL "y"]`: the currency string `x` is printed where the picture has `y` (or `x`, when there is no `PICTURE SYMBOL`).
+  - `CLASS name IS "A" THRU "Z" "0" …` defines a class for class conditions (`IF X IS name`). Integers are ordinal positions (`1` is the first character, as in COBOL).
+  - `ALPHABET name IS STANDARD-1 | STANDARD-2 | NATIVE | ASCII | EBCDIC | literals`, with `THRU` ranges and `ALSO` for equal weights. Characters the alphabet does not list come after the listed ones, in native order. An alphabet is used by `PROGRAM COLLATING SEQUENCE` (alphanumeric comparisons, and `LOW-VALUE`/`HIGH-VALUE`, which become the first and last characters of the sequence) and by `SORT`/`MERGE … COLLATING SEQUENCE IS name`.
+  - `SYMBOLIC CHARACTERS name IS n …` names a character by its ordinal position. It can be used like a figurative constant in the `PROCEDURE DIVISION`, but not yet in `VALUE` clauses.
+  - `C01 IS name` (`C01`–`C12`, `CSP`) for `WRITE … ADVANCING name`: every channel is taken as a new page.
+  - Switches: `SWITCH-1 IS name ON STATUS IS cond-on OFF STATUS IS cond-off`, tested as conditions and changed with `SET name TO ON | OFF`. A switch that no `SET` has changed reads the system property of the same name (`-DSWITCH-1=ON`) or else the environment variable with `_` for `-` (`SWITCH_1=ON`); `ON`, `YES`, `TRUE` and `1` mean on.
+  - `CRT STATUS` and `CURSOR` are accepted and ignored.
 - `INPUT-OUTPUT SECTION` / `FILE-CONTROL`: see [Files](#files).
 
 ## Data
@@ -57,7 +66,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **Arithmetic:** `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` in all forms (`TO`, `FROM`, `BY`, `INTO`, `GIVING`, `REMAINDER`), `COMPUTE` with `+ - * / **` and parentheses, `ROUNDED`, `[ON] SIZE ERROR …` and `NOT [ON] SIZE ERROR …`. Arithmetic is exact decimal (`BigDecimal`); division keeps 34 significant digits.
 
   A size error is a result that, once rounded or truncated to the receiver's decimals, has more integer digits than the receiver, or a division by zero. With `ON SIZE ERROR`, a receiver whose result does not fit keeps its old value (the others in the same statement are still stored), and the phrase runs. Without it, the high-order digits are dropped, and dividing by zero is a runtime error. Numeric-edited receivers are checked against their digit positions.
-- **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC`. Alphanumeric comparisons pad the shorter side with spaces.
+- **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC | ALPHABETIC-UPPER | ALPHABETIC-LOWER | class-name`. Alphanumeric comparisons pad the shorter side with spaces.
 
   Abbreviated combined relations leave out the subject, or the subject and the operator, which then come from the relation before: `A = 1 OR 5` is `A = 1 OR A = 5`, and `A > 1 AND < 9` is `A > 1 AND A < 9`. A bare name there is a condition name if one exists by that name, and otherwise the object of an abbreviated relation (`A = B OR C` compares `A` with `C`).
 - **Control:** `IF … [ELSE] … END-IF`, `EVALUATE … END-EVALUATE` (subjects joined by `ALSO`, each a value, a condition, `TRUE` or `FALSE`; objects `ANY`, `TRUE`, `FALSE`, a condition, or `[NOT] value [THRU value]`; several `WHEN`s per branch; `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL` with any number of `AFTER … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `GO TO p1 p2 … DEPENDING ON n` (goes to the n-th procedure; any other value of n carries on with the next statement), `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`, `NEXT SENTENCE` (continue after the next period).
@@ -112,7 +121,6 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 | Variable-length records without `RECORD IS VARYING` | A record shorter than the file's largest is written at the full length |
 | Condition names on keys in a `SEARCH ALL … WHEN` | Write `KEY(IDX) = value` instead |
 | `ALTER`, `ENTRY` | |
-| `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
 | `GLOBAL` data and files, `EXTERNAL` files, `COMMON` and `IS INITIAL` programs | |

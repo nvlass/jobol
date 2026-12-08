@@ -1,5 +1,6 @@
 (ns jobol.codegen
   (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [jobol.data :as data])
   (:import [org.objectweb.asm ClassWriter MethodVisitor Label Opcodes Type]
            [java.nio.charset StandardCharsets]))
@@ -171,6 +172,15 @@
         (push-int ctx (data/num-len n))))
     (if (:refmod ref) (dissoc n :justified :alnum-mask :blank-when-zero) n)))
 
+(declare emit-str)
+
+(defn- de-edit
+  "Stack: String. With DECIMAL-POINT IS COMMA, a numeric-edited item's text is read with . and , swapped."
+  [ctx e]
+  (when (and (get-in ctx [:data :special :comma]) (= :ref (:t e)) (not (:refmod e))
+             (= :edited (:kind (data/resolve-data (:data ctx) e))))
+    (rt ctx "swapPoint" (str "(" STR ")" STR))))
+
 (defn- emit-num
   "Pushes a BigDecimal."
   [ctx e]
@@ -198,6 +208,7 @@
              (push-bool ctx (:signed n))
              (rt ctx "getNum" (str "([BIIIZ)" BD)))
            (do (emit-str ctx e :raw)
+               (de-edit ctx e)
                (rt ctx "strToNum" (str "(" STR ")" BD))))))
 
 (defn- emit-str
@@ -286,7 +297,7 @@
     :edited (do (when rounded
                   (push-int ctx (second (edited-digits (:mask n))))
                   (rt ctx "round" (str "(" BD "I)" BD)))
-                (ldc ctx (:mask n))
+                (ldc ctx (:rmask n (:mask n)))
                 (rt ctx (if (:blank-when-zero n) "setEditedBlankWhenZero" "setEdited") (str "([BII" BD STR ")V")))
     (do (push-int ctx 0)
         (rt ctx "numToStr" (str "(" BD "I)" STR))
@@ -319,6 +330,7 @@
 
       :else
       (do (emit-str ctx src (if (or (= sk :group) (and (= dk :group) (= :ref (:t src)))) :raw :move))
+          (when (#{:numeric :edited} dk) (de-edit ctx src))
           (store-str ctx n dk)))))
 
 (defn- gen-assign [ctx {:keys [dst expr rounded]}]
@@ -370,7 +382,11 @@
 (defn- emit-fig-cmp [ctx x xk fig]
   (if (and (= xk :numeric) (= :zero (:v fig)))
     (do (emit-num ctx x) (push-zero ctx) (bd-call ctx "compareTo" (str "(" BD ")I")))
-    (do (emit-str ctx x :raw) (ldc ctx (data/fig-pattern fig)) (rt ctx "cmpFig" (str "(" STR STR ")I")))))
+    (do (emit-str ctx x :raw)
+        (ldc ctx (data/fig-pattern fig))
+        (if-let [w (get-in ctx [:data :special :collate])]
+          (do (ldc ctx w) (rt ctx "cmpFigColl" (str "(" STR STR STR ")I")))
+          (rt ctx "cmpFig" (str "(" STR STR ")I"))))))
 
 (defn- emit-cmp
   "Pushes an int whose sign is the comparison of l and r."
@@ -382,7 +398,11 @@
       (= rk :fig) (emit-fig-cmp ctx l lk r)
       (= lk :fig) (do (emit-fig-cmp ctx r rk l) (insn ctx Opcodes/INEG))
       (= lk rk :numeric) (do (emit-num ctx l) (emit-num ctx r) (bd-call ctx "compareTo" (str "(" BD ")I")))
-      :else (do (emit-str ctx l :move) (emit-str ctx r :move) (rt ctx "cmpStr" (str "(" STR STR ")I"))))))
+      :else (do (emit-str ctx l :move)
+                (emit-str ctx r :move)
+                (if-let [w (get-in ctx [:data :special :collate])]
+                  (do (ldc ctx w) (rt ctx "cmpStrColl" (str "(" STR STR STR ")I")))
+                  (rt ctx "cmpStr" (str "(" STR STR ")I")))))))
 
 (defn- expand-cond-name [ctx ref]
   (let [c (or (data/resolve-cond (:data ctx) ref)
@@ -393,6 +413,12 @@
                 (if hi
                   {:t :and :cs [{:t :rel :op :ge :l subject :r lo} {:t :rel :op :le :l subject :r hi}]}
                   {:t :rel :op :eq :l subject :r lo})))}))
+
+(defn- switch-condition
+  "{:switch name :on bool} when ref is an ON/OFF STATUS name of a SPECIAL-NAMES switch (and not a data condition)."
+  [ctx ref]
+  (when (and (empty? (:quals ref)) (empty? (:subs ref)) (not (data/resolve-cond (:data ctx) ref)))
+    (get-in ctx [:data :special :switches (:name ref)])))
 
 (defn- gen-jump
   "Jumps to target when condition c evaluates to jump-if; falls through otherwise."
@@ -413,20 +439,31 @@
             (doseq [x (butlast (:cs c))] (gen-jump ctx x true skip))
             (gen-jump ctx (last (:cs c)) false target)
             (mark ctx skip)))
-    :cond-name (if (and (:abbrev c) (not (data/resolve-cond (:data ctx) (:ref c))))
-                 (gen-jump ctx (:abbrev c) jump-if target)
-                 (gen-jump ctx (expand-cond-name ctx (:ref c)) jump-if target))
+    :cond-name (let [sw (switch-condition ctx (:ref c))]
+                 (cond
+                   sw (do (ldc ctx (:switch sw))
+                          (rt ctx "switchOn" (str "(" STR ")Z"))
+                          (jump ctx (if (= jump-if (:on sw)) Opcodes/IFNE Opcodes/IFEQ) target))
+                   (and (:abbrev c) (not (data/resolve-cond (:data ctx) (:ref c))))
+                   (gen-jump ctx (:abbrev c) jump-if target)
+                   :else (gen-jump ctx (expand-cond-name ctx (:ref c)) jump-if target)))
     :bare (if (= :ref (:t (:e c)))
             (gen-jump ctx {:t :cond-name :ref (:e c)} jump-if target)
             (fail ctx "A condition needs a relation operator, or a relation before it to abbreviate"))
     :abbrev (fail ctx "An abbreviated condition needs a relation before it to take its subject from")
     :class (let [n (data/resolve-data (:data ctx) (:ref c))]
              (emit-str ctx (:ref c) :raw)
-             (case (:class c)
-               :numeric (do (push-bool ctx (and (:signed n) (not (:refmod (:ref c)))))
-                            (push-int ctx (data/num-len n))
-                            (rt ctx "isNumeric" (str "(" STR "ZI)Z")))
-               :alphabetic (rt ctx "isAlphabetic" (str "(" STR ")Z")))
+             (if-let [user (:user (:class c))]
+               (do (ldc ctx (or (get-in ctx [:data :special :classes user])
+                                (fail ctx (str user " is not a CLASS of SPECIAL-NAMES"))))
+                   (rt ctx "inClass" (str "(" STR STR ")Z")))
+               (case (:class c)
+                 :numeric (do (push-bool ctx (and (:signed n) (not (:refmod (:ref c)))))
+                              (push-int ctx (data/num-len n))
+                              (rt ctx "isNumeric" (str "(" STR "ZI)Z")))
+                 :alphabetic (rt ctx "isAlphabetic" (str "(" STR ")Z"))
+                 :alphabetic-upper (rt ctx "isAlphabeticUpper" (str "(" STR ")Z"))
+                 :alphabetic-lower (rt ctx "isAlphabeticLower" (str "(" STR ")Z"))))
              (jump ctx (if (= jump-if (not (:negated c))) Opcodes/IFNE Opcodes/IFEQ) target))))
 
 ;; ---------------------------------------------------------------- procedures
@@ -727,6 +764,12 @@
       (gen-stmts ctx not-at-eop)
       (mark ctx end))))
 
+(defn- channel-mnemonic?
+  "ADVANCING a mnemonic name of SPECIAL-NAMES (C01 IS TOP-OF-PAGE): a printer channel, taken as a new page."
+  [ctx e]
+  (and (= :ref (:t e)) (empty? (:quals e)) (empty? (:subs e))
+       (some->> (get-in ctx [:data :special :mnemonics (:name e)]) (re-matches #"C\d\d|CSP"))))
+
 (defn- gen-write [ctx {:keys [record from advancing lines] :as s}]
   (let [file (record-file ctx record "WRITE")]
     (when (and (or (:at-eop s) (:not-at-eop s)) (not (:linage file)))
@@ -737,7 +780,7 @@
     (emit-record ctx file record)
     (push-int ctx ({nil 0 :before 1 :after 2} advancing))
     (cond (nil? advancing) (push-int ctx 0)
-          (= :page lines) (push-int ctx -1)
+          (or (= :page lines) (channel-mnemonic? ctx lines)) (push-int ctx -1)
           :else (do (emit-num ctx lines) (rt ctx "toInt" (str "(" BD ")I"))))
     (push-relative-key ctx file)
     (invoke-file ctx "write" "([BIIIII)I")
@@ -819,7 +862,7 @@
                     (if (= :numeric (:kind n)) 1 0) (or (:scale n) 0) (if (:signed n) 1 0)]))
                keys)))
 
-(defn- gen-sort [ctx {:keys [file keys using giving input-procedure output-procedure]}]
+(defn- gen-sort [ctx {:keys [file keys using giving input-procedure output-procedure collating]}]
   (let [sort-file (find-sort ctx file)]
     (push-sort ctx sort-file)
     (invoke-sort ctx "begin" "()V")
@@ -828,7 +871,12 @@
       (gen-call ctx (first input-procedure) (second input-procedure)))
     (push-sort ctx sort-file)
     (push-int-array ctx (sort-key-spec ctx sort-file keys))
-    (invoke-sort ctx "sort" "([I)V")
+    (if-let [w (if collating
+                 ((get-in ctx [:data :special :weights-of]) collating)
+                 (get-in ctx [:data :special :collate]))]
+      (ldc ctx w)
+      (insn ctx Opcodes/ACONST_NULL))
+    (invoke-sort ctx "sort" (str "([I" STR ")V"))
     (if giving
       (gen-sort-files ctx sort-file giving "writeFile")
       (gen-call ctx (first output-procedure) (second output-procedure)))))
@@ -1109,7 +1157,7 @@
     (mark ctx end-l)))
 
 (defn- cond-name? [ctx e]
-  (and (= :ref (:t e)) (not (:refmod e)) (data/resolve-cond (:data ctx) e)))
+  (and (= :ref (:t e)) (not (:refmod e)) (or (data/resolve-cond (:data ctx) e) (switch-condition ctx e))))
 
 (defn- eval-subject
   "An EVALUATE subject: :true, :false, {:cond c} or {:value e} (a bare name that is not a condition name)."
@@ -1193,6 +1241,8 @@
     (.visitMethodInsn m Opcodes/INVOKESPECIAL SB "<init>" "()V" false)
     (doseq [it items]
       (emit-str ctx it :display)
+      (when (and (get-in ctx [:data :special :comma]) (= :numeric (kind ctx it)))
+        (rt ctx "swapPoint" (str "(" STR ")" STR)))
       (.visitMethodInsn m Opcodes/INVOKEVIRTUAL SB "append" (str "(" STR ")L" SB ";") false))
     (.visitMethodInsn m Opcodes/INVOKEVIRTUAL SB "toString" (str "()" STR) false)
     (when-not string-only
@@ -1475,6 +1525,11 @@
                   (let [n (emit-loc ctx r)]
                     (ldc-long-string ctx (latin1 (data/initialize-template (:data ctx) (:id n))))
                     (rt ctx "copyIn" (str "([BII" STR ")V"))))
+    :set-switch (doseq [{:keys [names on]} (:settings s), nm names]
+                  (ldc ctx (or (get-in ctx [:data :special :mnemonics nm])
+                               (fail ctx (str nm " is not a switch of SPECIAL-NAMES"))))
+                  (push-bool ctx on)
+                  (rt ctx "setSwitch" (str "(" STR "Z)V")))
     :set-true (doseq [r (:refs s)]
                 (let [c (or (data/resolve-cond (:data ctx) r)
                             (fail ctx (str (:name r) " is not a condition name")))]
@@ -1746,20 +1801,61 @@
                           dep (some->> (:depending n) (data/resolve-data d) :id line-of)]]
                 (str/join "\t" [depth (or (:name n) "") (:offset n) (:size n)
                                 ({:group "g" :numeric "n" :alnum "x" :edited "e"} (:kind n))
-                                (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:mask n) "")
+                                (or (:scale n) 0) (if (:signed n) 1 0) (or (:occurs n) 0) (or (:rmask n) (:mask n) "")
                                 (data/num-len n) (or dep -1)])))))
 
 (defn class-name [program-id]
   (let [s (str/replace program-id #"[^A-Za-z0-9_$]" "_")]
     (if (re-matches #"[0-9].*" s) (str "_" s) s)))
 
+(defn- special-setup
+  "Applies SPECIAL-NAMES to a program's AST: PICTUREs in the canonical form (. as decimal point, $ as
+  currency), SYMBOLIC CHARACTERS as figurative constants, and what codegen needs under :special."
+  [ast]
+  (let [{:keys [decimal-comma currency currency-symbol classes alphabets symbolics mnemonics switches]}
+        (:special-names ast)
+        sym (some-> (or currency-symbol currency) str/upper-case)
+        pic-fix (fn [pic] (cond-> pic
+                            (and sym (not= sym "$")) (str/replace sym "$")
+                            decimal-comma (str/escape {\. \, \, \.})))
+        weights-of (fn [nm]
+                     (if-let [a (get alphabets nm)]
+                       (data/alphabet-weights a)
+                       (semantic-error (str "Undefined ALPHABET " nm))))
+        syms (into {} (for [[k n] symbolics] [k (char (dec n))]))
+        symbolic (fn [x]
+                   (if (and (map? x) (= :ref (:t x)) (contains? syms (:name x))
+                            (empty? (:quals x)) (empty? (:subs x)) (not (:refmod x)))
+                     {:t :fig :v :symbolic :char (syms (:name x))}
+                     x))]
+    (-> ast
+        (update :data (fn [es] (mapv #(if (:pic %) (update % :pic pic-fix) %) es)))
+        (update :procedure #(if (seq syms) (walk/postwalk symbolic %) %))
+        (assoc :special {:edit-header (when (or decimal-comma currency)
+                                        (str "\u0001" (if decimal-comma "," ".") (or currency "$") "\u0002"))
+                         :comma decimal-comma
+                         :collate (some-> (:program-collating ast) weights-of)
+                         :weights-of weights-of
+                         :classes (into {} (for [[k items] classes] [k (data/class-chars items)]))
+                         :mnemonics mnemonics
+                         :switches switches}))))
+
+(declare generate*)
+
 (defn generate
   "Compiles a jobol AST to JVM bytecode. Returns {:class-name .. :bytes ..}."
-  [ast {:keys [source-file]}]
+  [ast opts]
+  (let [ast (special-setup ast)]
+    (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))]
+      (generate* ast opts))))
+
+(defn- generate* [ast {:keys [source-file]}]
   (let [entries (:data ast)
-        d (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
-                          entries
-                          (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}])))
+        d (assoc (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
+                                 entries
+                                 (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}]))
+                               {:edit-header (get-in ast [:special :edit-header])})
+                 :special (:special ast))
         cls (class-name (:program-id ast))
         linkage (filter #(or (:linkage %) (and (:external %) (= 0 (:parent %)))) (rest (:nodes d)))
         using (vec (for [nm (:using (:procedure ast))

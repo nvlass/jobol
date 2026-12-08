@@ -20,11 +20,11 @@
 ;; Values for the suite's XXXXXnnn placeholders (the "X-cards" EXEC85 substitutes).
 (def ^:private x-cards
   (merge
-   (into {} (for [n (concat (range 1 31) [44 45 46 49 52 58 60 61 62 64 65 92])]
+   (into {} (for [n (concat (range 1 31) [44 45 46 49 58 60 61 62 64 65 92])]
               [n (format "\"F%03d.DAT\"" n)]))
    {31 "\"PASSWORD1\"" 33 "\"PASSWORD2\""
     47 (first library-names) 48 (second library-names)
-    51 "SWITCH-1"
+    51 "SWITCH-1" 52 "SWITCH-2"
     55 "\"REPORT.OUT\""
     56 "SYSOUT" 57 "SYSIN" 73 "SWITCH-1"
     63 "\" $$()*+,-./0123456789;<=>ABCDEFGHIJKLMNOPQRSTUVWXYZ\""
@@ -60,15 +60,23 @@
         (when-not (zero? (.waitFor p)) (throw (ex-info "tar failed" {})))))
     val))
 
+(def ^:private selected-options
+  "Optional-code letters EXEC85 includes: A is the SPECIAL-NAMES switches (X-cards 51 and 52; the
+  programs expect SWITCH-1 on and SWITCH-2 off when they run)."
+  #{\A})
+
 (defn- pad80 [^String l] (if (< (count l) 80) (format "%-80s" l) l))
 
 (defn- substitute
-  "EXEC85's line processing: an optional-code letter in column 7 (none is selected) comments the line
-  out; XXXXXnnn in columns 12-19 is replaced by X-card nnn, keeping or dropping a following period."
+  "EXEC85's line processing: a line with an optional-code letter in column 7 is kept (as code) when
+  the letter is selected and commented out otherwise; XXXXXnnn in columns 12-19 is replaced by X-card
+  nnn, keeping or dropping a following period."
   [^String l]
   (let [l (pad80 l)
         ind (.charAt l 6)
-        l (if (and (Character/isLetter ind) (not= ind \D)) (str (subs l 0 6) "*" (subs l 7)) l)]
+        l (cond (selected-options ind) (str (subs l 0 6) " " (subs l 7))
+                (and (Character/isLetter ind) (not= ind \D)) (str (subs l 0 6) "*" (subs l 7))
+                :else l)]
     (if-let [[_ n] (re-matches #"XXXX.(\d{3})" (subs l 11 19))]
       (let [text (get x-cards (parse-long n) "**** X-CARD UNDEFINED ****")
             text (case (.charAt l 19)
@@ -167,6 +175,22 @@
        :fail (count failed-lines)
        :failures (vec (take 20 failed-lines))})))
 
+;; A few programs (SQ109M, SQ110M, ST115A) write in a loop until killed; left alone, each leaves
+;; hundreds of MB behind on every run.
+(def ^:private max-file-bytes (* 64 1024 1024))
+
+(defn- oversized [^File dir]
+  (filter #(and (.isFile ^File %) (> (.length ^File %) max-file-bytes)) (.listFiles dir)))
+
+(defn- wait-for [^Process p work-dir timeout-s]
+  (let [deadline (+ (System/nanoTime) (* timeout-s 1000000000))]
+    (loop []
+      (cond
+        (.waitFor p 250 TimeUnit/MILLISECONDS) :done
+        (seq (oversized work-dir)) :runaway
+        (> (System/nanoTime) deadline) :timeout
+        :else (recur)))))
+
 (defn- run-program [class work-dir stdin-file classpath timeout-s]
   (let [report (io/file work-dir "REPORT.OUT")
         _ (.delete report)
@@ -175,17 +199,21 @@
              (.directory work-dir)
              (.redirectErrorStream true)
              (.redirectOutput (io/file work-dir (str class ".log"))))
+        _ (.put (.environment pb) "SWITCH_1" "ON")
         _ (when stdin-file (.redirectInput pb stdin-file))
         p (.start pb)
         _ (when-not stdin-file (.close (.getOutputStream p)))
-        done (.waitFor p timeout-s TimeUnit/SECONDS)]
-    (when-not done (.destroyForcibly p) (.waitFor p))
+        outcome (wait-for p work-dir timeout-s)
+        done (= :done outcome)]
+    (when-not done
+      (.destroyForcibly p) (.waitFor p)
+      (doseq [^File f (oversized work-dir)] (.delete f)))
     (let [log (str/trim (slurp (io/file work-dir (str class ".log"))))
           rep (when (.exists report)
                 (let [kept (io/file work-dir (str class ".rpt"))]
                   (io/copy report kept)
                   (parse-report (report-lines kept))))]
-      (merge {:exit (when done (.exitValue p)) :timeout (not done)
+      (merge {:exit (when done (.exitValue p)) :timeout (not done) :runaway (= :runaway outcome)
               :log (when (seq log) (str/join "\n" (take 5 (str/split-lines log))))}
              rep))))
 
