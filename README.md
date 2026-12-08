@@ -58,7 +58,7 @@ From the REPL:
 - **Screens:** `DISPLAY`/`ACCEPT … AT` with attributes, on an ANSI terminal, as plain lines, or on a virtual screen you can inspect.
 - **Source:** fixed and free format, `COPY … REPLACING`, `REPLACE`, column-72 warnings, errors reported at the copybook line.
 
-Not yet: `CORRESPONDING`, `RENAMES`, `PERFORM VARYING … AFTER`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
+Not yet: `CORRESPONDING`, `RENAMES`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
 
 ## NIST COBOL-85 suite
 
@@ -66,7 +66,7 @@ Not yet: `CORRESPONDING`, `RENAMES`, `PERFORM VARYING … AFTER`, `SCREEN SECTIO
 
 | Module | Programs | Compile | All tests pass | Tests passed | Tests failed |
 |---|---:|---:|---:|---:|---:|
-| NC (nucleus) | 95 | 52 | 43 | 2664 | 17 |
+| NC (nucleus) | 95 | 62 | 53 | 2796 | 17 |
 | SQ (sequential files) | 85 | 66 | 57 | 373 | 6 |
 | RL (relative files) | 35 | 29 | 27 | 1766 | 1 |
 | IX (indexed files) | 42 | 33 | 25 | 374 | 34 |
@@ -74,7 +74,7 @@ Not yet: `CORRESPONDING`, `RENAMES`, `PERFORM VARYING … AFTER`, `SCREEN SECTIO
 | SM (COPY, REPLACE) | 17 | 15 | 9 | 267 | 3 |
 | IC (CALL) | 47 | 41 | 18 | 217 | 1 |
 | IF (intrinsic functions) | 45 | 9 | 3 | 67 | 0 |
-| **All** | **406** | **280** | **204** | **5935** | **70** |
+| **All** | **406** | **290** | **214** | **6067** | **70** |
 
 31 of the IX failures are in three programs (IX207A, IX208A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
 
@@ -100,7 +100,7 @@ Not yet: `CORRESPONDING`, `RENAMES`, `PERFORM VARYING … AFTER`, `SCREEN SECTIO
 
 ## Next steps (roughly by value)
 
-1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): intrinsic functions (trigonometry, dates, `RANDOM`, `ALL` subscripts: ~25); `RESERVE`, `WITH LOCK`, `PADDING`, `LINAGE` file clauses (20); `PERFORM VARYING … AFTER` (11); `GLOBAL` and nested-program scoping (3), `EXTERNAL` files; `GO TO … DEPENDING ON`, `CORRESPONDING`, `EVALUATE … ALSO`, `RENAMES`; `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
+1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): intrinsic functions (trigonometry, dates, `RANDOM`, `ALL` subscripts: ~25); `RESERVE`, `WITH LOCK`, `PADDING`, `LINAGE` file clauses (20); `GLOBAL` and nested-program scoping (3), `EXTERNAL` files; `GO TO … DEPENDING ON`, `CORRESPONDING`, `EVALUATE … ALSO`, `RENAMES`; `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
 2. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
 3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
 4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).

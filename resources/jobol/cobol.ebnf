@@ -258,7 +258,8 @@ proc-name = WORD
 <loop> = times | until | varying
 times = operand <'TIMES'>
 until = test-when? <'UNTIL'> condition
-varying = test-when? <'VARYING'> ref <'FROM'> arith <'BY'> arith <'UNTIL'> condition
+varying = test-when? <'VARYING'> ref <'FROM'> arith <'BY'> arith <'UNTIL'> condition varying-after*
+varying-after = <'AFTER'> ref <'FROM'> arith <'BY'> arith <'UNTIL'> condition
 test-when = <'WITH'? 'TEST'> ('BEFORE' | 'AFTER')
 
 goto = <'GO' 'TO'?> proc-name
