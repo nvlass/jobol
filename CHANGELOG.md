@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** a literal continued over more than one continuation line got a line break in it and lost the spaces up to column 72.
+
 ## 0.1.0-rc1
 
 First release candidate.

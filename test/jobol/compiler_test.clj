@@ -231,6 +231,17 @@
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (= [4 4] (map :line (:warnings (ex-data e))))))))
 
+(deftest literal-continued-over-several-lines
+  (let [cols (fn [ind s] (str "      " ind s))
+        src (str/join "\n" [(cols " " "PROCEDURE DIVISION.")
+                            (cols " " (str "    DISPLAY \"" (apply str (repeat 52 "a"))))
+                            (cols "-" (str "    \"" (apply str (repeat 56 "b"))))
+                            (cols "*" " a comment between continuation lines")
+                            (cols "-" "    \"cc\".")])]
+    (testing "each continuation resumes after column 72 of the line before it"
+      (is (= (str "DISPLAY \"" (apply str (repeat 52 "a")) (apply str (repeat 56 "b")) "    cc\".")
+             (str/trim (first (filter #(str/includes? % "DISPLAY") (str/split-lines (:text (preprocess-source src)))))))))))
+
 (deftest examples-compile-without-warnings
   (doseq [f (.listFiles (io/file "examples"))
           :let [path (str f)]
