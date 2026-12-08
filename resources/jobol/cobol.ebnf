@@ -363,7 +363,8 @@ sign = '+' | '-'
    binary + or - must be followed by a space and an argument cannot start with one, so that
    MOD(-11, -5) is two arguments and MOD(A - 5, 3) is two as well. A comma before "(" is not
    whitespace (see parser.clj), so MAX(B, (C + 1)) is two arguments, not B subscripted. *)
-function-call = <'FUNCTION'> WORD (fn-args refmod? | refmod | !'(')
+function-call = <'FUNCTION'> fn-name (fn-args refmod? | refmod | !'(')
+<fn-name> = WORD | 'RANDOM'
 fn-args = <'('> (fn-arg (<','>? fn-arg)*)? <')'>
 <fn-arg> = fn-keyword | fn-arith
 fn-arith = !#'[+-][\s,;]' term (fn-add-op term)*

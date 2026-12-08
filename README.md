@@ -73,10 +73,10 @@ Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDI
 | ST (sort/merge) | 40 | 40 | 26 | 270 | 9 |
 | SM (COPY, REPLACE) | 17 | 15 | 10 | 268 | 2 |
 | IC (CALL) | 47 | 42 | 19 | 220 | 1 |
-| IF (intrinsic functions) | 45 | 11 | 5 | 117 | 0 |
-| **All** | **406** | **336** | **252** | **7010** | **75** |
+| IF (intrinsic functions) | 45 | 45 | 42 | 732 | 0 |
+| **All** | **406** | **370** | **289** | **7625** | **75** |
 
-36 of the IX failures are in four programs (IX207A, IX208A, IX216A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
+36 of the IX failures are in four programs (IX207A, IX208A, IX216A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. The three IF programs that do not pass (IF401M–IF403M) check that a compiler flags high-subset features; they produce no report. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
 
 ## Documentation
 
@@ -100,7 +100,7 @@ Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDI
 
 ## Next steps (roughly by value)
 
-1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): intrinsic functions (trigonometry, dates, `RANDOM`, `ALL` subscripts: ~25); `SAME AREA` and multiple-file tapes (3); `GLOBAL` and nested-program scoping (3), `EXTERNAL` files.
+1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): `SAME AREA` and multiple-file tapes (3); `GLOBAL` and nested-program scoping (3), `EXTERNAL` files.
 2. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
 3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
 4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).

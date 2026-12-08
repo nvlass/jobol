@@ -82,6 +82,10 @@
    "SQRT" :num-num "MAX" :num-num "MIN" :num-num "SUM" :num-num
    "MEAN" :num-num "MEDIAN" :num-num "MIDRANGE" :num-num "RANGE" :num-num "VARIANCE" :num-num
    "STANDARD-DEVIATION" :num-num "ORD-MAX" :num-num "ORD-MIN" :num-num
+   "ACOS" :num-num "ASIN" :num-num "ATAN" :num-num "COS" :num-num "SIN" :num-num "TAN" :num-num
+   "LOG" :num-num "LOG10" :num-num "FACTORIAL" :num-num "ANNUITY" :num-num "PRESENT-VALUE" :num-num
+   "RANDOM" :num-num "DATE-OF-INTEGER" :num-num "DAY-OF-INTEGER" :num-num
+   "INTEGER-OF-DATE" :num-num "INTEGER-OF-DAY" :num-num "WHEN-COMPILED" :str-str
    "LENGTH" :str-num "NUMVAL" :str-num "NUMVAL-C" :str-num "ORD" :str-num
    "UPPER-CASE" :str-str "LOWER-CASE" :str-str "TRIM" :str-str "REVERSE" :str-str "CHAR" :str-str
    "CONCATENATE" :str-str "CURRENT-DATE" :str-str})
@@ -265,6 +269,17 @@
     (emit x)
     (insn ctx Opcodes/AASTORE)))
 
+(def ^:dynamic *compiled-at*
+  "FUNCTION WHEN-COMPILED: the time generate started, in the format of FUNCTION CURRENT-DATE."
+  nil)
+
+(defn- current-date-string []
+  (let [t (java.time.ZonedDateTime/now)
+        off (quot (.getTotalSeconds (.getOffset t)) 60)]
+    (format "%04d%02d%02d%02d%02d%02d%02d%c%02d%02d" (.getYear t) (.getMonthValue t) (.getDayOfMonth t)
+            (.getHour t) (.getMinute t) (.getSecond t) (quot (.getNano t) 10000000)
+            (if (neg? off) \- \+) (quot (abs off) 60) (rem (abs off) 60))))
+
 (def ^:private max-all-elements 4096)
 
 (defn- expand-all
@@ -293,8 +308,12 @@
         k (fn-kind ctx e)
         single-ref (and (= 1 (count args)) (= :ref (:t (first args))) (not (:refmod (first args)))
                         (data/resolve-data (:data ctx) (first args)))]
-    (if (and (= name "LENGTH") single-ref (not (:odo single-ref)))
+    (cond
+      (and (= name "LENGTH") single-ref (not (:odo single-ref)))
       (do (ldc ctx (str (:size single-ref))) (rt ctx "num" (str "(" STR ")" BD)))
+      (= name "WHEN-COMPILED")
+      (ldc ctx *compiled-at*)
+      :else
       (do (ldc ctx name)
           (if (= k :num-num)
             (push-array ctx "java/math/BigDecimal" args #(emit-num ctx %))
@@ -1880,7 +1899,8 @@
   "Compiles a jobol AST to JVM bytecode. Returns {:class-name .. :bytes ..}."
   [ast opts]
   (let [ast (special-setup ast)]
-    (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))]
+    (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))
+              *compiled-at* (current-date-string)]
       (generate* ast opts))))
 
 (defn- generate* [ast {:keys [source-file]}]

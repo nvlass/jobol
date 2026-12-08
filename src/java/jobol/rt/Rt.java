@@ -682,6 +682,58 @@ public final class Rt {
             case "MIN": { BigDecimal r = a[0]; for (BigDecimal x : a) if (x.compareTo(r) < 0) r = x; return r; }
             case "SUM": { BigDecimal r = BigDecimal.ZERO; for (BigDecimal x : a) r = r.add(x); return r; }
             case "MEAN": return mean(a);
+            case "ACOS": return dbl(Math.acos(a[0].doubleValue()));
+            case "ASIN": return dbl(Math.asin(a[0].doubleValue()));
+            case "ATAN": return dbl(Math.atan(a[0].doubleValue()));
+            case "COS": return dbl(Math.cos(a[0].doubleValue()));
+            case "SIN": return dbl(Math.sin(a[0].doubleValue()));
+            case "TAN": return dbl(Math.tan(a[0].doubleValue()));
+            case "LOG": return dbl(Math.log(a[0].doubleValue()));
+            case "LOG10": return dbl(Math.log10(a[0].doubleValue()));
+            case "FACTORIAL": {
+                BigDecimal r = BigDecimal.ONE;
+                for (int i = 2; i <= a[0].intValueExact(); i++) r = r.multiply(BigDecimal.valueOf(i));
+                return r;
+            }
+            case "ANNUITY": {
+                BigDecimal rate = a[0], n = a[1];
+                if (rate.signum() == 0) return BigDecimal.ONE.divide(n, MathContext.DECIMAL128);
+                BigDecimal disc = BigDecimal.ONE.divide(BigDecimal.ONE.add(rate).pow(n.intValueExact()), MathContext.DECIMAL128);
+                return rate.divide(BigDecimal.ONE.subtract(disc), MathContext.DECIMAL128);
+            }
+            case "PRESENT-VALUE": {
+                BigDecimal f = BigDecimal.ONE.add(a[0]), d = BigDecimal.ONE, r = BigDecimal.ZERO;
+                for (int k = 1; k < a.length; k++) {
+                    d = d.multiply(f);
+                    r = r.add(a[k].divide(d, MathContext.DECIMAL128));
+                }
+                return r;
+            }
+            case "RANDOM": {
+                if (a.length > 0) random = new java.util.Random(a[0].longValue());
+                else if (random == null) random = new java.util.Random();
+                return dbl(random.nextDouble());
+            }
+            case "DATE-OF-INTEGER": {
+                java.time.LocalDate d = dateOfInteger(a[0]);
+                return d == null ? BigDecimal.ZERO : BigDecimal.valueOf(d.getYear() * 10000L + d.getMonthValue() * 100 + d.getDayOfMonth());
+            }
+            case "DAY-OF-INTEGER": {
+                java.time.LocalDate d = dateOfInteger(a[0]);
+                return d == null ? BigDecimal.ZERO : BigDecimal.valueOf(d.getYear() * 1000L + d.getDayOfYear());
+            }
+            case "INTEGER-OF-DATE": {
+                long v = a[0].longValue();
+                try {
+                    return integerOfDate(java.time.LocalDate.of((int) (v / 10000), (int) (v / 100 % 100), (int) (v % 100)));
+                } catch (java.time.DateTimeException e) { return BigDecimal.ZERO; }
+            }
+            case "INTEGER-OF-DAY": {
+                long v = a[0].longValue();
+                try {
+                    return integerOfDate(java.time.LocalDate.ofYearDay((int) (v / 1000), (int) (v % 1000)));
+                } catch (java.time.DateTimeException e) { return BigDecimal.ZERO; }
+            }
             case "MEDIAN": {
                 BigDecimal[] s = a.clone();
                 Arrays.sort(s);
@@ -696,6 +748,26 @@ public final class Rt {
             case "ORD-MIN": { int r = 0; for (int i = 1; i < a.length; i++) if (a[i].compareTo(a[r]) < 0) r = i; return BigDecimal.valueOf(r + 1); }
             default: throw new IllegalArgumentException("FUNCTION " + name);
         }
+    }
+
+    // An argument outside a function's domain (ACOS(2), LOG(0)) gives an undefined result: 0.
+    private static BigDecimal dbl(double d) { return Double.isFinite(d) ? new BigDecimal(Double.toString(d)) : BigDecimal.ZERO; }
+
+    // FUNCTION RANDOM: RANDOM(seed) starts a new sequence, RANDOM alone continues the current one.
+    private static java.util.Random random;
+
+    // COBOL integer dates count days from 1601-01-01 (day 1) to 9999-12-31.
+    private static final java.time.LocalDate DAY_ONE = java.time.LocalDate.of(1601, 1, 1);
+    private static final long LAST_DAY = java.time.temporal.ChronoUnit.DAYS.between(DAY_ONE, java.time.LocalDate.of(9999, 12, 31)) + 1;
+
+    private static java.time.LocalDate dateOfInteger(BigDecimal n) {
+        long v = n.longValue();
+        return v < 1 || v > LAST_DAY ? null : DAY_ONE.plusDays(v - 1);
+    }
+
+    private static BigDecimal integerOfDate(java.time.LocalDate d) {
+        if (d.getYear() < 1601 || d.getYear() > 9999) return BigDecimal.ZERO;
+        return BigDecimal.valueOf(java.time.temporal.ChronoUnit.DAYS.between(DAY_ONE, d) + 1);
     }
 
     private static BigDecimal mean(BigDecimal[] a) {
