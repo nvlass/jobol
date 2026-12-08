@@ -20,13 +20,14 @@
 ;; Values for the suite's XXXXXnnn placeholders (the "X-cards" EXEC85 substitutes).
 (def ^:private x-cards
   (merge
-   (into {} (for [n (concat (range 1 31) [44 45 46 49 52 58 60 61 62 63 64 65 92])]
+   (into {} (for [n (concat (range 1 31) [44 45 46 49 52 58 60 61 62 64 65 92])]
               [n (format "\"F%03d.DAT\"" n)]))
    {31 "\"PASSWORD1\"" 33 "\"PASSWORD2\""
     47 (first library-names) 48 (second library-names)
     51 "SWITCH-1"
     55 "\"REPORT.OUT\""
     56 "SYSOUT" 57 "SYSIN" 73 "SWITCH-1"
+    63 "\" $$()*+,-./0123456789;<=>ABCDEFGHIJKLMNOPQRSTUVWXYZ\""
     67 "1000" 68 "1000"
     70 "STANDARD-1"
     81 "\"#$&@!~^`\""
