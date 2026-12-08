@@ -95,7 +95,13 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
             | sort | merge | release | return
             | call | cancel
             | string-stmt | unstring | inspect
-            | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue
+            | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue | next-sentence
+
+(* Where a conditional statement (one with AT END, INVALID KEY, ON SIZE ERROR ... and no END-x) ends:
+   at the sentence's period, or where the statement that contains it goes on. *)
+<cond-end> = &('.' | 'ELSE' | 'WHEN' | 'END-IF' | 'END-EVALUATE' | 'END-SEARCH' | 'END-PERFORM')
+(* EVALUATE and SEARCH have WHENs of their own, so a WHEN cannot end them *)
+<when-end> = &('.' | 'ELSE' | 'END-IF' | 'END-PERFORM')
 
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
 no-advancing = <'WITH'? 'NO' 'ADVANCING'>
@@ -126,23 +132,26 @@ set-true = <'SET'> ref+ <'TO' 'TRUE'>
 set-to = <'SET'> ref+ <'TO'> operand
 set-by = <'SET'> ref+ ('UP' | 'DOWN') <'BY'> operand
 
-search = <'SEARCH'> ref search-varying? at-end? search-when+ (<'END-SEARCH'> | &'.')
+search = <'SEARCH'> ref search-varying? at-end? search-when+ (<'END-SEARCH'> | when-end)
 search-varying = <'VARYING'> ref
 search-when = <'WHEN'> condition stmts
-search-all = <'SEARCH' 'ALL'> ref at-end? search-when (<'END-SEARCH'> | &'.')
+search-all = <'SEARCH' 'ALL'> ref at-end? search-when (<'END-SEARCH'> | when-end)
 
-add-to = <'ADD'> operand+ <'TO'> target+ <'END-ADD'?>
-add-giving = <'ADD'> operand+ (<'TO'> operand)? <'GIVING'> target+ <'END-ADD'?>
-sub-from = <'SUBTRACT'> operand+ <'FROM'> target+ <'END-SUBTRACT'?>
-sub-giving = <'SUBTRACT'> operand+ <'FROM'> operand <'GIVING'> target+ <'END-SUBTRACT'?>
-mul-by = <'MULTIPLY'> operand <'BY'> target+ <'END-MULTIPLY'?>
-mul-giving = <'MULTIPLY'> operand <'BY'> operand <'GIVING'> target+ <'END-MULTIPLY'?>
-div-into = <'DIVIDE'> operand <'INTO'> target+ <'END-DIVIDE'?>
-div-into-giving = <'DIVIDE'> operand <'INTO'> operand <'GIVING'> target+ remainder? <'END-DIVIDE'?>
-div-by-giving = <'DIVIDE'> operand <'BY'> operand <'GIVING'> target+ remainder? <'END-DIVIDE'?>
+add-to = <'ADD'> operand+ <'TO'> target+ (size-handlers (<'END-ADD'> | cond-end) | <'END-ADD'?>)
+add-giving = <'ADD'> operand+ (<'TO'> operand)? <'GIVING'> target+ (size-handlers (<'END-ADD'> | cond-end) | <'END-ADD'?>)
+sub-from = <'SUBTRACT'> operand+ <'FROM'> target+ (size-handlers (<'END-SUBTRACT'> | cond-end) | <'END-SUBTRACT'?>)
+sub-giving = <'SUBTRACT'> operand+ <'FROM'> operand <'GIVING'> target+ (size-handlers (<'END-SUBTRACT'> | cond-end) | <'END-SUBTRACT'?>)
+mul-by = <'MULTIPLY'> operand <'BY'> target+ (size-handlers (<'END-MULTIPLY'> | cond-end) | <'END-MULTIPLY'?>)
+mul-giving = <'MULTIPLY'> operand <'BY'> operand <'GIVING'> target+ (size-handlers (<'END-MULTIPLY'> | cond-end) | <'END-MULTIPLY'?>)
+div-into = <'DIVIDE'> operand <'INTO'> target+ (size-handlers (<'END-DIVIDE'> | cond-end) | <'END-DIVIDE'?>)
+div-into-giving = <'DIVIDE'> operand <'INTO'> operand <'GIVING'> target+ remainder? (size-handlers (<'END-DIVIDE'> | cond-end) | <'END-DIVIDE'?>)
+div-by-giving = <'DIVIDE'> operand <'BY'> operand <'GIVING'> target+ remainder? (size-handlers (<'END-DIVIDE'> | cond-end) | <'END-DIVIDE'?>)
 remainder = <'REMAINDER'> ref
-compute = <'COMPUTE'> target+ <('=' | 'EQUAL')> arith <'END-COMPUTE'?>
+compute = <'COMPUTE'> target+ <('=' | 'EQUAL')> arith (size-handlers (<'END-COMPUTE'> | cond-end) | <'END-COMPUTE'?>)
 target = ref rounded?
+<size-handlers> = on-size-error not-on-size-error? | not-on-size-error
+on-size-error = <'ON'? 'SIZE' 'ERROR'> stmts
+not-on-size-error = <'NOT' 'ON'? 'SIZE' 'ERROR'> stmts
 rounded = <'ROUNDED'>
 
 open = <'OPEN'> open-group+
@@ -152,7 +161,7 @@ close = <'CLOSE'> WORD+
 (* AT END / NOT AT END make READ conditional: it then needs END-READ or the sentence period. *)
 (* AT END / INVALID KEY make the I/O verbs conditional: they then need END-x or the sentence period. *)
 read = <'READ'> WORD next? <'RECORD'?> into? key-is?
-       ((at-end not-at-end? | not-at-end | key-handlers) (<'END-READ'> | &'.') | <'END-READ'?>)
+       ((at-end not-at-end? | not-at-end | key-handlers) (<'END-READ'> | cond-end) | <'END-READ'?>)
 next = <'NEXT'>
 into = <'INTO'> ref
 key-is = <'KEY' 'IS'?> ref
@@ -162,10 +171,10 @@ not-at-end = <'NOT' 'AT'? 'END'> stmts
 invalid-key = <'INVALID' 'KEY'?> stmts
 not-invalid-key = <'NOT' 'INVALID' 'KEY'?> stmts
 write = <'WRITE'> ref (<'FROM'> operand)? advancing?
-        (key-handlers (<'END-WRITE'> | &'.') | <'END-WRITE'?>)
-rewrite = <'REWRITE'> ref (<'FROM'> operand)? (key-handlers (<'END-REWRITE'> | &'.') | <'END-REWRITE'?>)
-delete = <'DELETE'> WORD <'RECORD'?> (key-handlers (<'END-DELETE'> | &'.') | <'END-DELETE'?>)
-start = <'START'> WORD start-key? (key-handlers (<'END-START'> | &'.') | <'END-START'?>)
+        (key-handlers (<'END-WRITE'> | cond-end) | <'END-WRITE'?>)
+rewrite = <'REWRITE'> ref (<'FROM'> operand)? (key-handlers (<'END-REWRITE'> | cond-end) | <'END-REWRITE'?>)
+delete = <'DELETE'> WORD <'RECORD'?> (key-handlers (<'END-DELETE'> | cond-end) | <'END-DELETE'?>)
+start = <'START'> WORD start-key? (key-handlers (<'END-START'> | cond-end) | <'END-START'?>)
 start-key = <'KEY'> rel-op ref
 advancing = ('BEFORE' | 'AFTER') <'ADVANCING'?> (operand <('LINE' | 'LINES')?> | page)
 page = <'PAGE'>
@@ -179,10 +188,10 @@ giving = <'GIVING'> WORD+
 input-procedure = <'INPUT' 'PROCEDURE' 'IS'?> proc-name (<'THRU' | 'THROUGH'> proc-name)?
 output-procedure = <'OUTPUT' 'PROCEDURE' 'IS'?> proc-name (<'THRU' | 'THROUGH'> proc-name)?
 release = <'RELEASE'> ref (<'FROM'> operand)?
-return = <'RETURN'> WORD <'RECORD'?> into? at-end not-at-end? (<'END-RETURN'> | &'.')
+return = <'RETURN'> WORD <'RECORD'?> into? at-end not-at-end? (<'END-RETURN'> | cond-end)
 
 call = <'CALL'> (string-lit | ref) call-using?
-       (exception-handlers (<'END-CALL'> | &'.') | <'END-CALL'?>)
+       (exception-handlers (<'END-CALL'> | cond-end) | <'END-CALL'?>)
 call-using = <'USING'> (call-mode | operand)+
 call-mode = <'BY'?> ('REFERENCE' | 'CONTENT' | 'VALUE')
 <exception-handlers> = on-exception not-on-exception? | not-on-exception
@@ -191,7 +200,7 @@ not-on-exception = <'NOT' 'ON'? ('EXCEPTION' | 'OVERFLOW')> stmts
 cancel = <'CANCEL'> (string-lit | ref)+
 
 string-stmt = <'STRING'> string-group+ <'INTO'> ref pointer?
-              (overflow-handlers (<'END-STRING'> | &'.') | <'END-STRING'?>)
+              (overflow-handlers (<'END-STRING'> | cond-end) | <'END-STRING'?>)
 string-group = operand+ <'DELIMITED' 'BY'?> (delim-size | operand)
 delim-size = <'SIZE'>
 pointer = <'WITH'? 'POINTER'> ref
@@ -200,9 +209,9 @@ on-overflow = <'ON'? 'OVERFLOW'> stmts
 not-on-overflow = <'NOT' 'ON'? 'OVERFLOW'> stmts
 
 unstring = <'UNSTRING'> ref unstring-delims? <'INTO'> unstring-target+ pointer? tallying-in?
-           (overflow-handlers (<'END-UNSTRING'> | &'.') | <'END-UNSTRING'?>)
+           (overflow-handlers (<'END-UNSTRING'> | cond-end) | <'END-UNSTRING'?>)
 unstring-delims = <'DELIMITED' 'BY'?> unstring-delim (<'OR'> unstring-delim)*
-unstring-delim = all-kw? operand
+unstring-delim = all-kw? plain-operand
 all-kw = <'ALL'>
 unstring-target = ref delimiter-in? count-in?
 delimiter-in = <'DELIMITER' 'IN'?> ref
@@ -213,18 +222,19 @@ inspect = <'INSPECT'> ref (inspect-tallying inspect-replacing? | inspect-replaci
 inspect-tallying = <'TALLYING'> tally-clause+
 tally-clause = ref <'FOR'> (tally-chars | tally-pattern)+
 tally-chars = <'CHARACTERS'> region*
-tally-pattern = ('ALL' | 'LEADING') (operand region*)+
+tally-pattern = ('ALL' | 'LEADING') (plain-operand region*)+
 region = ('BEFORE' | 'AFTER') <'INITIAL'?> operand
 inspect-replacing = <'REPLACING'> (repl-chars | repl-pattern)+
 repl-chars = <'CHARACTERS' 'BY'> operand region*
-repl-pattern = ('ALL' | 'LEADING' | 'FIRST') (operand <'BY'> operand region*)+
+repl-pattern = ('ALL' | 'LEADING' | 'FIRST') (plain-operand <'BY'> operand region*)+
 inspect-converting = <'CONVERTING'> operand <'TO'> operand region*
 
-(* An IF without END-IF is closed by the sentence-ending period. *)
-if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts)? (<'END-IF'> | &'.')
+(* An IF without END-IF is closed by the sentence-ending period; one with an ELSE also by the ELSE
+   of an outer IF, which pairs ELSEs with the nearest IF. *)
+if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts (<'END-IF'> | cond-end) | (<'END-IF'> | &'.'))
 stmts = statement+
 
-evaluate = <'EVALUATE'> eval-subject when+ when-other? <'END-EVALUATE'>
+evaluate = <'EVALUATE'> eval-subject when+ when-other? (<'END-EVALUATE'> | when-end)
 eval-subject = eval-true | arith
 eval-true = <'TRUE'>
 when = when-obj+ stmts
@@ -249,6 +259,7 @@ exit-program = <'EXIT' 'PROGRAM'>
 exit-perform = <'EXIT' 'PERFORM'>
 exit-paragraph = <'EXIT' ('PARAGRAPH' | 'SECTION')>
 exit = <'EXIT'>
+next-sentence = <'NEXT' 'SENTENCE'>
 continue = <'CONTINUE'>
 
 (* ---------- Conditions ---------- *)
@@ -257,7 +268,11 @@ condition = and-cond (<'OR'> and-cond)*
 and-cond = not-cond (<'AND'> not-cond)*
 <not-cond> = negation | simple-cond
 negation = <'NOT'> not-cond
-<simple-cond> = relation | class-cond | cond-name | <'('> condition <')'>
+<simple-cond> = relation | class-cond | abbrev | bare | <'('> condition <')'>
+(* A = 1 OR > 5 OR 7: the subject, and then the operator, may be left out after a relation. A bare
+   operand is that, or a condition name; which one is only known once data names are resolved. *)
+abbrev = rel-op arith
+bare = arith
 relation = arith <'IS'?> rel-op arith
 <rel-op> = eq | ne | ge | le | gt | lt
 eq = <'=' | 'EQUAL' 'TO'?>
@@ -267,7 +282,6 @@ lt = <'<' | 'LESS' 'THAN'?>
 ge = <'>=' | 'GREATER' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '<' | 'NOT' 'LESS' 'THAN'?>
 le = <'<=' | 'LESS' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '>' | 'NOT' 'GREATER' 'THAN'?>
 class-cond = ref <'IS'?> 'NOT'? ('NUMERIC' | 'ALPHABETIC')
-cond-name = ref
 
 (* ---------- Arithmetic ---------- *)
 
@@ -286,7 +300,9 @@ sign = '+' | '-'
 function-call = <'FUNCTION'> WORD fn-args? refmod?
 fn-args = <'('> (fn-keyword | arith)* <')'>
 fn-keyword = 'LEADING' | 'TRAILING'
-<literal> = string-lit | number-lit | figurative
+<literal> = string-lit | number-lit | figurative | all-lit
+all-lit = <'ALL'> (string-lit | figurative)
+<plain-operand> = ref | string-lit | number-lit | figurative | function-call
 string-lit = #'"(?:[^"]|"")*"' | #"'(?:[^']|'')*'"
 number-lit = #'[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?![0-9A-Z-])'
 integer = #'[0-9]+(?![0-9A-Z-])'

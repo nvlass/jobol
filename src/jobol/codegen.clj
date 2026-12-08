@@ -205,7 +205,7 @@
   (case (:t e)
     :str (ldc ctx (:v e))
     :num (ldc ctx (if (= mode :display) (:v e) (str/replace (:v e) #"^[+-]" "")))
-    :fig (ldc ctx (str (char (data/fig-byte (:v e)))))
+    :fig (ldc ctx (data/fig-pattern e))
     :local (do (var-insn ctx Opcodes/ALOAD (:idx e))
                (when (= :numeric (:kind e)) (bd-call ctx "toPlainString" (str "()" STR))))
     (:bin :neg) (do (emit-num ctx e) (bd-call ctx "toPlainString" (str "()" STR)))
@@ -288,7 +288,7 @@
       (= sk :fig)
       (if (and (= :zero (:v src)) (#{:numeric :edited} dk))
         (do (push-zero ctx) (store-num ctx n dk false))
-        (do (push-int ctx (data/fig-byte (:v src))) (rt ctx "fill" "([BIII)V")))
+        (do (ldc ctx (data/fig-pattern src)) (rt ctx "fill" (str "([BII" STR ")V"))))
 
       (and (= sk :numeric) (#{:numeric :edited} dk))
       (do (emit-num ctx src) (store-num ctx n dk false))
@@ -302,6 +302,48 @@
     (emit-num ctx expr)
     (store-num ctx n (field-kind n dst) rounded)))
 
+(defn- edited-digits
+  "[digits scale] of a numeric-edited mask: digit positions, a floating $ + - string counting one less."
+  [mask]
+  (let [[int-part frac] (str/split (str/replace mask #"CR|DB" "") #"[.V]" 2)
+        positions (fn [s] (+ (count (re-seq #"[9Z*]" s))
+                             (reduce + (for [c "$+-"] (max 0 (dec (count (filter #{c} s))))))))]
+    [(+ (positions int-part) (positions (or frac ""))) (positions (or frac ""))]))
+
+(defn- gen-size-checked-assign
+  "An assignment under ON SIZE ERROR: when the result does not fit the receiver, or dividing by zero,
+  the receiver keeps its value and the int local flag is set."
+  [ctx {:keys [dst expr rounded]} flag]
+  (let [n (data/resolve-data (:data ctx) dst)
+        [digits scale] (case (field-kind n dst)
+                         :numeric [(:digits n) (:scale n)]
+                         :edited (edited-digits (:mask n))
+                         nil)
+        v (new-local ctx :obj)
+        start (Label.) end (Label.) handler (Label.) error (Label.) done (Label.)]
+    (.visitTryCatchBlock (mv ctx) start end handler "java/lang/ArithmeticException")
+    (mark ctx start)
+    (emit-num ctx expr)
+    (mark ctx end)
+    (var-insn ctx Opcodes/ASTORE v)
+    (when digits
+      (var-insn ctx Opcodes/ALOAD v)
+      (push-int ctx digits)
+      (push-int ctx scale)
+      (push-bool ctx rounded)
+      (rt ctx "sizeError" (str "(" BD "IIZ)Z"))
+      (jump ctx Opcodes/IFNE error))
+    (let [n (emit-loc ctx dst)]
+      (var-insn ctx Opcodes/ALOAD v)
+      (store-num ctx n (field-kind n dst) rounded))
+    (jump ctx Opcodes/GOTO done)
+    (mark ctx handler)
+    (insn ctx Opcodes/POP)
+    (mark ctx error)
+    (push-int ctx 1)
+    (var-insn ctx Opcodes/ISTORE flag)
+    (mark ctx done)))
+
 ;; ---------------------------------------------------------------- conditions
 
 (def ^:private jump-op
@@ -312,7 +354,7 @@
 (defn- emit-fig-cmp [ctx x xk fig]
   (if (and (= xk :numeric) (= :zero (:v fig)))
     (do (emit-num ctx x) (push-zero ctx) (bd-call ctx "compareTo" (str "(" BD ")I")))
-    (do (emit-str ctx x :raw) (push-int ctx (data/fig-byte (:v fig))) (rt ctx "cmpFig" (str "(" STR "I)I")))))
+    (do (emit-str ctx x :raw) (ldc ctx (data/fig-pattern fig)) (rt ctx "cmpFig" (str "(" STR STR ")I")))))
 
 (defn- emit-cmp
   "Pushes an int whose sign is the comparison of l and r."
@@ -355,7 +397,13 @@
             (doseq [x (butlast (:cs c))] (gen-jump ctx x true skip))
             (gen-jump ctx (last (:cs c)) false target)
             (mark ctx skip)))
-    :cond-name (gen-jump ctx (expand-cond-name ctx (:ref c)) jump-if target)
+    :cond-name (if (and (:abbrev c) (not (data/resolve-cond (:data ctx) (:ref c))))
+                 (gen-jump ctx (:abbrev c) jump-if target)
+                 (gen-jump ctx (expand-cond-name ctx (:ref c)) jump-if target))
+    :bare (if (= :ref (:t (:e c)))
+            (gen-jump ctx {:t :cond-name :ref (:e c)} jump-if target)
+            (fail ctx "A condition needs a relation operator, or a relation before it to abbreviate"))
+    :abbrev (fail ctx "An abbreviated condition needs a relation before it to take its subject from")
     :class (let [n (data/resolve-data (:data ctx) (:ref c))]
              (emit-str ctx (:ref c) :raw)
              (case (:class c)
@@ -1156,6 +1204,26 @@
           (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "replace" (str "()" STR) false)
           (rt ctx "setStr" (str "([BII" STR ")V")))))))
 
+(defn- gen-compute [ctx {:keys [assigns remainder on-size-error not-on-size-error]}]
+  (let [rem-assign (when-let [{:keys [ref dividend divisor]} remainder]
+                     {:dst ref
+                      :expr {:t :bin :op :sub :l dividend
+                             :r {:t :bin :op :mul :l (:dst (first assigns)) :r divisor}}})]
+    (if (or on-size-error not-on-size-error)
+      (let [flag (new-local ctx :int)]
+        (push-int ctx 0)
+        (var-insn ctx Opcodes/ISTORE flag)
+        (doseq [a assigns] (gen-size-checked-assign ctx a flag))
+        (when rem-assign
+          (let [skip (Label.)]
+            (var-insn ctx Opcodes/ILOAD flag)
+            (jump ctx Opcodes/IFNE skip)
+            (gen-size-checked-assign ctx rem-assign flag)
+            (mark ctx skip)))
+        (gen-overflow ctx #(var-insn ctx Opcodes/ILOAD flag) on-size-error not-on-size-error))
+      (do (doseq [a assigns] (gen-assign ctx a))
+          (when rem-assign (gen-assign ctx rem-assign))))))
+
 (defn- gen-stmt* [ctx s]
   (case (:op s)
     :display (gen-display ctx s)
@@ -1174,12 +1242,7 @@
                 (let [c (or (data/resolve-cond (:data ctx) r)
                             (fail ctx (str (:name r) " is not a condition name")))]
                   (gen-move ctx (:lo (first (:values c))) (assoc r :node (:parent c)))))
-    :compute (do (doseq [a (:assigns s)] (gen-assign ctx a))
-                 (when-let [{:keys [ref dividend divisor]} (:remainder s)]
-                   (let [q (:dst (first (:assigns s)))]
-                     (gen-assign ctx {:dst ref
-                                      :expr {:t :bin :op :sub :l dividend
-                                             :r {:t :bin :op :mul :l q :r divisor}}}))))
+    :compute (gen-compute ctx s)
     :if (let [else-l (Label.) end (Label.)]
           (gen-jump ctx (:cond s) false else-l)
           (gen-stmts ctx (:then s))
@@ -1212,6 +1275,11 @@
     :return (gen-return-record ctx s)
     :exit-perform (jump ctx Opcodes/GOTO (or (:loop-end ctx) (fail ctx "EXIT PERFORM outside an inline PERFORM")))
     :exit-paragraph (jump ctx Opcodes/GOTO (:para-end ctx))
+    :sentence (let [end (Label.)]
+                (gen-stmts (assoc ctx :sentence-end end) (:body s))
+                (mark ctx end))
+    :next-sentence (jump ctx Opcodes/GOTO (or (:sentence-end ctx) (fail ctx "NEXT SENTENCE outside a sentence")))
+
     :noop nil))
 
 (defn- gen-stmt [ctx s]

@@ -51,13 +51,13 @@ From the REPL:
 ## What it covers
 
 - **Data:** levels 01–49/77/88, `PIC` with editing, `VALUE`, `OCCURS` (with `DEPENDING ON`, keys and index names), `REDEFINES`; `DISPLAY`, `COMP-3` and binary usages in their real byte layouts.
-- **Procedure:** arithmetic verbs and `COMPUTE`, `IF`/`EVALUATE`, every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions.
+- **Procedure:** arithmetic verbs and `COMPUTE` with `ON SIZE ERROR`, `IF`/`EVALUATE`, abbreviated conditions (`A = 1 OR 2`), every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO`, `NEXT SENTENCE`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions.
 - **Programs:** several per source file, `CALL … USING` with `LINKAGE SECTION`, `RETURN-CODE` (also the exit status), `CANCEL`.
 - **Files:** line/record sequential, `RELATIVE`, `INDEXED` with alternate keys, `FILE STATUS`, `DECLARATIVES`, `SORT`/`MERGE`.
 - **Screens:** `DISPLAY`/`ACCEPT … AT` with attributes, on an ANSI terminal, as plain lines, or on a virtual screen you can inspect.
 - **Source:** fixed and free format, `COPY … REPLACING`, `REPLACE`, column-72 warnings, errors reported at the copybook line.
 
-Not yet: `ON SIZE ERROR`, `NEXT SENTENCE`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
+Not yet: `JUSTIFIED`, `SIGN SEPARATE`, `SYNCHRONIZED`, `CORRESPONDING`, `PERFORM VARYING … AFTER`, `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
 
 ## Documentation
 

@@ -206,9 +206,11 @@ public final class Rt {
         for (int i = n; i < len; i++) m[off + i] = ' ';
     }
 
-    public static void fill(byte[] m, int off, int len, int b) {
+    // A figurative constant fills the item with its pattern: one character, or ALL "literal" repeated.
+    public static void fill(byte[] m, int off, int len, String pattern) {
         len = byteLen(len);
-        for (int i = 0; i < len; i++) m[off + i] = (byte) b;
+        int n = pattern.length();
+        for (int i = 0; i < len; i++) m[off + i] = (byte) pattern.charAt(i % n);
     }
 
     public static void copyIn(byte[] m, int off, int len, String tpl) {
@@ -368,6 +370,13 @@ public final class Rt {
         return a.divide(b, MC);
     }
 
+    // ON SIZE ERROR: once aligned to the receiver's decimals (rounded or truncated), the value needs
+    // more digits than the receiver has.
+    public static boolean sizeError(BigDecimal v, int digits, int scale, boolean rounded) {
+        BigInteger u = v.setScale(scale, rounded ? RoundingMode.HALF_UP : RoundingMode.DOWN).unscaledValue();
+        return u.abs().compareTo(BigInteger.TEN.pow(digits)) >= 0;
+    }
+
     public static BigDecimal pow(BigDecimal a, BigDecimal b) {
         try {
             return a.pow(b.intValueExact(), MC);
@@ -386,10 +395,11 @@ public final class Rt {
         return 0;
     }
 
-    public static int cmpFig(String a, int fill) {
+    public static int cmpFig(String a, String pattern) {
+        int n = pattern.length();
         for (int i = 0; i < a.length(); i++) {
-            char x = a.charAt(i);
-            if (x != fill) return x < fill ? -1 : 1;
+            char x = a.charAt(i), y = pattern.charAt(i % n);
+            if (x != y) return x < y ? -1 : 1;
         }
         return 0;
     }

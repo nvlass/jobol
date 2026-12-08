@@ -64,9 +64,9 @@ public final class PAYROLL {
 
 ## Adding a statement
 
-Take `ON SIZE ERROR` or a new verb as the example:
+Take `GO TO … DEPENDING ON` or a new verb as the example:
 
-1. **Grammar:** add a rule to `cobol.ebnf` and list it under `<statement>`. Use `<'END-X'?>` for the optional scope terminator, and the existing handler rules (`at-end`, `on-overflow` …) as models. New keywords become reserved words automatically.
+1. **Grammar:** add a rule to `cobol.ebnf` and list it under `<statement>`. Use `<'END-X'?>` for the optional scope terminator, and the existing handler rules (`at-end`, `on-size-error` …) as models: a statement with handlers ends with `(<'END-X'> | cond-end)`. New keywords become reserved words automatically.
 2. **AST:** add a transform for each new rule in `xf` in `ast.clj`. A statement transform returns a map with an `:op`; it gets `:line` and `:origin` added automatically.
 3. **Codegen:** add a `case` branch for the `:op` in `gen-stmt*`. Use `emit-loc` to address an item (it pushes buffer, offset, length), `emit-num` / `emit-str` for operand values, `store-num` / `store-str` to write, `gen-stmts` for nested statements, and `fail` for compile errors (they get the source position automatically).
 4. **Runtime:** put anything more than a few instructions into a static method in `Rt` (or a new class), and call it with `rt`. After changing Java, run `clojure -X:build build/javac`.

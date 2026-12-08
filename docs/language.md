@@ -35,7 +35,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
   | `COMP-5` | Like `COMP`, but truncated only by the binary size (`S9(4) COMP-5` holds −32768…32767) |
 
   A `USAGE` on a group applies to all its items. `COMP-1` and `COMP-2` (floating point) are rejected. Text is stored as Latin-1 bytes.
-- **Figurative constants:** `ZERO(S|ES)`, `SPACE(S)`, `HIGH-VALUE(S)`, `LOW-VALUE(S)`, `QUOTE(S)`.
+- **Figurative constants:** `ZERO(S|ES)`, `SPACE(S)`, `HIGH-VALUE(S)`, `LOW-VALUE(S)`, `QUOTE(S)`, and `ALL "literal"`, which repeats the literal to fill the item in `VALUE` and `MOVE`, and to the length of the other operand in comparisons (`MOVE ALL "AB" TO X(5)` gives `ABABA`). `DISPLAY ALL "AB"` shows it once.
 - **`RETURN-CODE`** exists in every program as `S9(4)` unless the program declares it.
 
 ## Procedure division
@@ -45,9 +45,15 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **Tables:**
   - `SEARCH table [VARYING item] [AT END …] WHEN condition … [WHEN …] [END-SEARCH]`: a linear search from the current value of the table's first index (or the `VARYING` item, when that is one of the table's own indexes) to the end of the table. The first `WHEN` that is true runs, and the index is left pointing at the entry it matched. A `VARYING` item that is not one of the table's indexes is incremented in step.
   - `SEARCH ALL table [AT END …] WHEN key = value [AND key = value …] … [END-SEARCH]`: a binary search over the declared keys, in their declared order. The table must be sorted on them; with duplicate keys, which of the equal entries is found is not defined (as in COBOL).
-- **Arithmetic:** `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` in all forms (`TO`, `FROM`, `BY`, `INTO`, `GIVING`, `REMAINDER`), `COMPUTE` with `+ - * / **` and parentheses, `ROUNDED`. Arithmetic is exact decimal (`BigDecimal`); division keeps 34 significant digits.
+- **Arithmetic:** `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` in all forms (`TO`, `FROM`, `BY`, `INTO`, `GIVING`, `REMAINDER`), `COMPUTE` with `+ - * / **` and parentheses, `ROUNDED`, `[ON] SIZE ERROR …` and `NOT [ON] SIZE ERROR …`. Arithmetic is exact decimal (`BigDecimal`); division keeps 34 significant digits.
+
+  A size error is a result that, once rounded or truncated to the receiver's decimals, has more integer digits than the receiver, or a division by zero. With `ON SIZE ERROR`, a receiver whose result does not fit keeps its old value (the others in the same statement are still stored), and the phrase runs. Without it, the high-order digits are dropped, and dividing by zero is a runtime error. Numeric-edited receivers are checked against their digit positions.
 - **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC`. Alphanumeric comparisons pad the shorter side with spaces.
-- **Control:** `IF … [ELSE] … END-IF` (or ended by a period), `EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`.
+
+  Abbreviated combined relations leave out the subject, or the subject and the operator, which then come from the relation before: `A = 1 OR 5` is `A = 1 OR A = 5`, and `A > 1 AND < 9` is `A > 1 AND A < 9`. A bare name there is a condition name if one exists by that name, and otherwise the object of an abbreviated relation (`A = B OR C` compares `A` with `C`).
+- **Control:** `IF … [ELSE] … END-IF`, `EVALUATE … END-EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`, `NEXT SENTENCE` (continue after the next period).
+
+  Without their `END-` words, `IF`, `EVALUATE`, `SEARCH` and statements with `AT END`, `INVALID KEY`, `SIZE ERROR`, `OVERFLOW` or `EXCEPTION` phrases end at the period, or where the statement around them continues: at its `ELSE`, `WHEN` (not for `EVALUATE` and `SEARCH`, which have `WHEN`s of their own) or `END-` word. An `ELSE` belongs to the nearest `IF` that has none, so `IF A IF B X ELSE Y ELSE Z.` works as in COBOL-85.
 
   `PERFORM` follows real COBOL rules, which matter in old code: control falls through from one paragraph into the next; `PERFORM A THRU B` runs everything between them; a `GO TO` out of a performed range works; a range performed while it is already active is caught as an error.
 - **Strings:** `STRING … DELIMITED BY SIZE|x … INTO … [WITH POINTER p] [ON OVERFLOW …] [NOT ON OVERFLOW …]`; `UNSTRING … [DELIMITED BY [ALL] x [OR [ALL] y …]] INTO r [DELIMITER IN d] [COUNT IN c] … [WITH POINTER p] [TALLYING IN t] [ON OVERFLOW …]`; `INSPECT … TALLYING | REPLACING | TALLYING … REPLACING | CONVERTING … TO …` with `CHARACTERS`, `ALL`, `LEADING`, `FIRST` and `BEFORE`/`AFTER INITIAL`.
@@ -92,15 +98,17 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 | `OCCURS DEPENDING ON` that is not last in its record, or inside another `OCCURS` | IBM's "complex ODO" |
 | Variable-length records in `RECORD SEQUENTIAL`, `RELATIVE` and `INDEXED` files | They are written at the maximum length |
 | Condition names on keys in a `SEARCH ALL … WHEN` | Write `KEY(IDX) = value` instead |
-| `NEXT SENTENCE` | |
-| `ON SIZE ERROR` / `NOT ON SIZE ERROR` | Arithmetic overflow handling; values are truncated silently |
-| `ALL "literal"`, abbreviated conditions (`A = 1 OR 2`) | |
+| `PERFORM … VARYING … AFTER …` | Nest inline `PERFORM VARYING`s instead |
+| `GO TO … DEPENDING ON`, `ALTER`, `ENTRY` | |
+| `EVALUATE … ALSO` | |
+| `CORRESPONDING` (`MOVE`, `ADD`, `SUBTRACT`) | |
+| `RECORD IS VARYING`, `RECORD DELIMITER`, `PADDING`, `LINAGE`, `CODE-SET`, `RESERVE`, `CLOSE … WITH LOCK` | |
+| `P` (scaling) in a `PICTURE` | |
 | `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SYNCHRONIZED`, level 66 `RENAMES` | |
 | `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
-| `GLOBAL`, `COMMON`, `IS INITIAL` programs | |
-| `GO TO … DEPENDING ON`, `ALTER`, `ENTRY` | |
+| `GLOBAL` and `EXTERNAL` data, `COMMON` and `IS INITIAL` programs | |
 | `COMP-1`, `COMP-2` | Floating point |
 | `EXEC SQL`, `EXEC CICS` | Database and transaction-monitor code needs a different approach entirely |
 | Report Writer (`RD`, `GENERATE`) | |

@@ -31,6 +31,35 @@
 
 (defn- bin [op l r] {:t :bin :op op :l l :r r})
 
+(defn- size-error-phrases
+  "Wraps an arithmetic statement's transform: its ON SIZE ERROR / NOT ON SIZE ERROR phrases are
+  taken out of the children and merged into the statement."
+  [f]
+  (fn [& xs]
+    (let [phrase? #(and (map? %) (or (:on-size-error %) (:not-on-size-error %)))]
+      (apply merge (apply f (remove phrase? xs)) (filter phrase? xs)))))
+
+(defn- resolve-abbreviations
+  "Fills in abbreviated combined relations (A = 1 OR 2, A > 1 AND < 9): an omitted subject and operator
+  come from the relation before, in reading order. A bare data name there may still turn out to be a
+  condition name, so it becomes a :cond-name that carries the relation it would otherwise be."
+  [c]
+  (let [prev (volatile! nil)]
+    (letfn [(walk [c]
+              (case (:t c)
+                (:or :and) (update c :cs #(mapv walk %))
+                :not (update c :c walk)
+                :rel (do (vreset! prev c) c)
+                :abbrev (if-let [p @prev]
+                          (vreset! prev {:t :rel :op (:op c) :l (:l p) :r (:e c)})
+                          c)
+                :bare (if-let [p @prev]
+                        (let [rel {:t :rel :op (:op p) :l (:l p) :r (:e c)}]
+                          (if (= :ref (:t (:e c))) {:t :cond-name :ref (:e c) :abbrev rel} rel))
+                        c)
+                c))]
+      (walk c))))
+
 (defn- normalize-when-obj [subject obj]
   (if (= subject :true)
     (cond
@@ -40,6 +69,7 @@
     (cond
       (:value obj) obj
       (= :cond-name (:t obj)) {:value (:ref obj)}
+      (= :bare (:t obj)) {:value (:e obj)}
       :else (throw (ex-info "EVALUATE: WHEN with a condition needs EVALUATE TRUE" {:obj obj})))))
 
 (defn- from-or-clause
@@ -141,7 +171,7 @@
                :leading (vec (apply concat (filter vector? xs)))
                :paras (vec (filter map? xs))})
    :paragraph (fn [nm & sentences] {:para nm :stmts (vec (apply concat sentences))})
-   :sentence (fn [& stmts] (vec stmts))
+   :sentence (fn [& stmts] [{:op :sentence :body (vec stmts)}])
 
    :display (fn [& xs]
               {:op :display
@@ -180,25 +210,27 @@
 
    :target (fn ([r] {:dst r}) ([r _] {:dst r :rounded true}))
    :rounded (constantly :rounded)
+   :on-size-error (fn [body] {:on-size-error body})
+   :not-on-size-error (fn [body] {:not-on-size-error body})
    :remainder (fn [r] {:remainder r})
-   :add-to (fn [& xs] (let [[ops tgts] (split-targets xs)]
-                        (assign tgts #(bin :add % (sum ops)))))
-   :add-giving (fn [& xs] (let [[ops tgts] (split-targets xs)]
-                            (assign tgts (constantly (sum ops)))))
-   :sub-from (fn [& xs] (let [[ops tgts] (split-targets xs)]
-                          (assign tgts #(bin :sub % (sum ops)))))
-   :sub-giving (fn [& xs] (let [[ops tgts] (split-targets xs)]
-                            (assign tgts (constantly (bin :sub (peek ops) (sum (pop ops)))))))
-   :mul-by (fn [a & tgts] (assign tgts #(bin :mul % a)))
-   :mul-giving (fn [a b & tgts] (assign tgts (constantly (bin :mul a b))))
-   :div-into (fn [a & tgts] (assign tgts #(bin :div % a)))
-   :div-into-giving (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
+   :add-to (size-error-phrases (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                        (assign tgts #(bin :add % (sum ops))))))
+   :add-giving (size-error-phrases (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                            (assign tgts (constantly (sum ops))))))
+   :sub-from (size-error-phrases (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                          (assign tgts #(bin :sub % (sum ops))))))
+   :sub-giving (size-error-phrases (fn [& xs] (let [[ops tgts] (split-targets xs)]
+                            (assign tgts (constantly (bin :sub (peek ops) (sum (pop ops))))))))
+   :mul-by (size-error-phrases (fn [a & tgts] (assign tgts #(bin :mul % a))))
+   :mul-giving (size-error-phrases (fn [a b & tgts] (assign tgts (constantly (bin :mul a b)))))
+   :div-into (size-error-phrases (fn [a & tgts] (assign tgts #(bin :div % a))))
+   :div-into-giving (size-error-phrases (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
                                      (cond-> (assign tgts (constantly (bin :div b a)))
-                                       rem (assoc :remainder {:ref rem :dividend b :divisor a}))))
-   :div-by-giving (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
+                                       rem (assoc :remainder {:ref rem :dividend b :divisor a})))))
+   :div-by-giving (size-error-phrases (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
                                    (cond-> (assign tgts (constantly (bin :div a b)))
-                                     rem (assoc :remainder {:ref rem :dividend a :divisor b}))))
-   :compute (fn [& xs] (let [e (last xs)] (assign (butlast xs) (constantly e))))
+                                     rem (assoc :remainder {:ref rem :dividend a :divisor b})))))
+   :compute (size-error-phrases (fn [& xs] (let [e (last xs)] (assign (butlast xs) (constantly e)))))
 
    :if (fn ([c then] {:op :if :cond c :then then :else []})
          ([c then else] {:op :if :cond c :then then :else else}))
@@ -311,16 +343,18 @@
    :exit-perform (constantly {:op :exit-perform})
    :exit-paragraph (constantly {:op :exit-paragraph})
    :exit (constantly {:op :noop})
+   :next-sentence (constantly {:op :next-sentence})
    :continue (constantly {:op :noop})
 
-   :condition (fn [& cs] (single-or :or cs))
+   :condition (fn [& cs] (resolve-abbreviations (single-or :or cs)))
    :and-cond (fn [& cs] (single-or :and cs))
    :negation (fn [c] {:t :not :c c})
    :relation (fn [l op r] {:t :rel :op op :l l :r r})
    :eq (constantly :eq) :ne (constantly :ne) :gt (constantly :gt)
    :lt (constantly :lt) :ge (constantly :ge) :le (constantly :le)
    :class-cond (fn [r & xs] {:t :class :ref r :negated (boolean (some #{"NOT"} xs)) :class (keyword (str/lower-case (last xs)))})
-   :cond-name (fn [r] {:t :cond-name :ref r})
+   :bare (fn [e] {:t :bare :e e})
+   :abbrev (fn [op e] {:t :abbrev :op op :e e})
 
    :arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
    :add-op identity
@@ -333,6 +367,7 @@
    :string-lit (fn [s] {:t :str :v (unquote-lit s)})
    :number-lit (fn [s] {:t :num :v s})
    :figurative (fn [s] {:t :fig :v (figuratives s)})
+   :all-lit (fn [x] (if (= :fig (:t x)) x {:t :fig :v :all :lit (:v x)}))
    :ref (fn [w & parts]
           (reduce (fn [r p] (if-let [q (:qual p)] (update r :quals conj q) (merge r p)))
                   {:t :ref :name w :quals []}
