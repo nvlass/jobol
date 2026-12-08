@@ -29,6 +29,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **`IS EXTERNAL`** on a 01 record in `WORKING-STORAGE`: every program in the run that declares a record by that name shares one copy of it, without passing it on `CALL`. It starts out as spaces; the record must have the same length everywhere.
 - **`SYNCHRONIZED [LEFT | RIGHT]`** is accepted and has no effect: items are never aligned with slack bytes.
 - **`VALUE`** (literals and figurative constants), **`REDEFINES`**, **`FILLER`**.
+- **Level 66 `RENAMES a [THRU b]`** after a record: another name for item `a` of that record (same type), or, with `THRU`, an alphanumeric group of the bytes from the start of `a` to the end of `b`. Neither may be in a table.
 - **`OCCURS n [TIMES]`** (nested), **`OCCURS m TO n [TIMES] DEPENDING ON item`**, with **`ASCENDING | DESCENDING KEY IS name …`** (for `SEARCH ALL`) and **`INDEXED BY name …`**.
   - **Index names** hold an occurrence number (1 for the first entry) and start at 1. Use them as subscripts (`ITEM(IDX)`, `ITEM(IDX + 1)`), and change them with `SET`. `USAGE INDEX` declares an item that can hold one.
   - **`DEPENDING ON`:** storage is reserved for the maximum, and the current value of the item sets how many entries the table has *now*. Every group that contains the table has a variable length: `MOVE`, comparisons, `DISPLAY`, `FUNCTION LENGTH`, `WRITE` of a line-sequential record, `SEARCH`, and `fields` from Clojure/Java use the current length. A receiving group that contains its own `DEPENDING ON` item uses the maximum length, as the standard says, so a whole record can be moved in before its count is known. A count below 0 or above the maximum is a runtime error. The table must be the last item of its record, and cannot be inside another `OCCURS`. Subscripts are checked against the maximum, not the current count.
@@ -59,7 +60,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC`. Alphanumeric comparisons pad the shorter side with spaces.
 
   Abbreviated combined relations leave out the subject, or the subject and the operator, which then come from the relation before: `A = 1 OR 5` is `A = 1 OR A = 5`, and `A > 1 AND < 9` is `A > 1 AND A < 9`. A bare name there is a condition name if one exists by that name, and otherwise the object of an abbreviated relation (`A = B OR C` compares `A` with `C`).
-- **Control:** `IF … [ELSE] … END-IF`, `EVALUATE … END-EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL` with any number of `AFTER … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `GO TO p1 p2 … DEPENDING ON n` (goes to the n-th procedure; any other value of n carries on with the next statement), `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`, `NEXT SENTENCE` (continue after the next period).
+- **Control:** `IF … [ELSE] … END-IF`, `EVALUATE … END-EVALUATE` (subjects joined by `ALSO`, each a value, a condition, `TRUE` or `FALSE`; objects `ANY`, `TRUE`, `FALSE`, a condition, or `[NOT] value [THRU value]`; several `WHEN`s per branch; `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL` with any number of `AFTER … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `GO TO p1 p2 … DEPENDING ON n` (goes to the n-th procedure; any other value of n carries on with the next statement), `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`, `NEXT SENTENCE` (continue after the next period).
 
   Without their `END-` words, `IF`, `EVALUATE`, `SEARCH` and statements with `AT END`, `INVALID KEY`, `SIZE ERROR`, `OVERFLOW` or `EXCEPTION` phrases end at the period, or where the statement around them continues: at its `ELSE`, `WHEN` (not for `EVALUATE` and `SEARCH`, which have `WHEN`s of their own) or `END-` word. An `ELSE` belongs to the nearest `IF` that has none, so `IF A IF B X ELSE Y ELSE Z.` works as in COBOL-85.
 
@@ -111,8 +112,6 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 | Variable-length records without `RECORD IS VARYING` | A record shorter than the file's largest is written at the full length |
 | Condition names on keys in a `SEARCH ALL … WHEN` | Write `KEY(IDX) = value` instead |
 | `ALTER`, `ENTRY` | |
-| `EVALUATE … ALSO` | |
-| Level 66 `RENAMES` | |
 | `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |

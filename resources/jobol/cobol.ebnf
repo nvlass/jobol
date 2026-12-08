@@ -66,7 +66,7 @@ linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
 data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
-<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external
+<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | renames
 
 picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
 pic-string = #'(?:[ABSXVPZ$*+\-,/0-9]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
@@ -81,6 +81,7 @@ redefines = <'REDEFINES'> WORD
 sign-clause = <('SIGN' 'IS'?)?> ('LEADING' | 'TRAILING') separate?
 separate = <'SEPARATE' 'CHARACTER'?>
 external = <'IS'? 'EXTERNAL'>
+renames = <'RENAMES'> ref (<'THRU' | 'THROUGH'> ref)?
 sync = <('SYNCHRONIZED' | 'SYNC') ('LEFT' | 'RIGHT')?>
 justified = <('JUSTIFIED' | 'JUST') 'RIGHT'?>
 blank-zero = <'BLANK' 'WHEN'? ('ZERO' | 'ZEROS' | 'ZEROES')>
@@ -263,12 +264,16 @@ inspect-converting = <'CONVERTING'> operand <'TO'> operand region*
 if = <'IF'> condition <'THEN'?> stmts (<'ELSE'> stmts (<'END-IF'> | cond-end) | (<'END-IF'> | &'.'))
 stmts = statement+
 
-evaluate = <'EVALUATE'> eval-subject when+ when-other? (<'END-EVALUATE'> | when-end)
-eval-subject = eval-true | arith
+(* A subject or object that is a bare name may be a value or a condition name: codegen decides. *)
+evaluate = <'EVALUATE'> eval-subject (<'ALSO'> eval-subject)* when+ when-other? (<'END-EVALUATE'> | when-end)
+eval-subject = eval-true | eval-false | condition
 eval-true = <'TRUE'>
-when = when-obj+ stmts
-when-obj = <'WHEN'> (condition | when-range)
-when-range = arith (<'THRU' | 'THROUGH'> arith)?
+eval-false = <'FALSE'>
+eval-any = <'ANY'>
+when = when-objs+ stmts
+when-objs = <'WHEN'> when-obj (<'ALSO'> when-obj)*
+<when-obj> = eval-any | eval-true | eval-false | condition | when-range
+when-range = 'NOT'? arith (<'THRU' | 'THROUGH'> arith)?
 when-other = <'WHEN' 'OTHER'> stmts
 
 perform = <'PERFORM'> (perform-proc | perform-inline)
