@@ -77,7 +77,14 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **Strings:** `STRING … DELIMITED BY SIZE|x … INTO … [WITH POINTER p] [ON OVERFLOW …] [NOT ON OVERFLOW …]`; `UNSTRING … [DELIMITED BY [ALL] x [OR [ALL] y …]] INTO r [DELIMITER IN d] [COUNT IN c] … [WITH POINTER p] [TALLYING IN t] [ON OVERFLOW …]`; `INSPECT … TALLYING | REPLACING | TALLYING … REPLACING | CONVERTING … TO …` with `CHARACTERS`, `ALL`, `LEADING`, `FIRST` and `BEFORE`/`AFTER INITIAL`.
 
   INSPECT makes one left-to-right scan in which, at each position, the first clause that matches wins. So in `TALLYING A FOR ALL "X" B FOR CHARACTERS`, characters counted for `A` are not also counted for `B`.
-- **Intrinsic functions:** `LENGTH`, `UPPER-CASE`, `LOWER-CASE`, `TRIM [LEADING|TRAILING]`, `REVERSE`, `CONCATENATE`, `NUMVAL`, `NUMVAL-C`, `ORD`, `CHAR`, `CURRENT-DATE`, `INTEGER`, `INTEGER-PART`, `ABS`, `MOD`, `REM`, `SQRT`, `MAX`, `MIN`, `SUM`. They work anywhere an operand does, including with reference modification: `FUNCTION CURRENT-DATE(1:8)`. `ORD` and `CHAR` use COBOL's 1-based ordinals (`ORD("A")` is 66).
+- **Intrinsic functions:** they work anywhere an operand does, including with reference modification: `FUNCTION CURRENT-DATE(1:8)`.
+  - Text: `LENGTH`, `UPPER-CASE`, `LOWER-CASE`, `TRIM [LEADING|TRAILING]`, `REVERSE`, `CONCATENATE`, `NUMVAL`, `NUMVAL-C`, `ORD`, `CHAR`. `ORD` and `CHAR` use COBOL's 1-based ordinals (`ORD("A")` is 66).
+  - Arithmetic: `INTEGER`, `INTEGER-PART`, `ABS`, `MOD`, `REM`, `SQRT`, `FACTORIAL`, `RANDOM` (`RANDOM(seed)` starts a new sequence, `RANDOM` continues it).
+  - Lists: `MAX`, `MIN`, `ORD-MAX`, `ORD-MIN` (also on alphanumeric arguments, compared in native order), `SUM`, `MEAN`, `MEDIAN`, `MIDRANGE`, `RANGE`, `VARIANCE`, `STANDARD-DEVIATION`. An argument with `ALL` subscripts, `X(ALL)` or `CELL(ALL, 2)`, stands for every element of the table; `ALL` is not allowed over an `OCCURS DEPENDING ON` table yet.
+  - Trigonometric and logarithmic: `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `LOG`, `LOG10`, computed in double precision. An argument outside the domain (`LOG(0)`) gives 0.
+  - Financial: `ANNUITY`, `PRESENT-VALUE`.
+  - Dates: `CURRENT-DATE`, `WHEN-COMPILED`, `DATE-OF-INTEGER`, `DAY-OF-INTEGER`, `INTEGER-OF-DATE`, `INTEGER-OF-DAY` (day 1 is 1601-01-01; an invalid date gives 0).
+  - Arguments are separated by spaces or commas. A `+` or `-` between arguments must be followed by a space to be an operator: `MOD(-11, -5)` has two arguments, and so has `MOD(A - 5, 3)`.
 - **References:** qualification (`NAME OF CUSTOMER`), subscripts that are expressions, reference modification `X(start:length)`. Subscripts and reference modification are bounds-checked at run time.
 
 ## Programs and CALL

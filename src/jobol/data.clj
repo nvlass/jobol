@@ -130,7 +130,7 @@
 
 (defn- add-dims [nodes id dims]
   (let [n (nodes id)
-        dims (if-let [c (:occurs n)] (conj dims {:count c :stride (:size n) :name (:name n)}) dims)
+        dims (if-let [c (:occurs n)] (conj dims {:count c :stride (:size n) :name (:name n) :depending (:depending n)}) dims)
         nodes (assoc-in nodes [id :dims] dims)]
     (reduce #(add-dims %1 %2 dims) nodes (:children n))))
 

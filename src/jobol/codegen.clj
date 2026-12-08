@@ -80,12 +80,26 @@
   "Intrinsic functions by argument and result type."
   {"INTEGER" :num-num "INTEGER-PART" :num-num "ABS" :num-num "MOD" :num-num "REM" :num-num
    "SQRT" :num-num "MAX" :num-num "MIN" :num-num "SUM" :num-num
+   "MEAN" :num-num "MEDIAN" :num-num "MIDRANGE" :num-num "RANGE" :num-num "VARIANCE" :num-num
+   "STANDARD-DEVIATION" :num-num "ORD-MAX" :num-num "ORD-MIN" :num-num
+   "ACOS" :num-num "ASIN" :num-num "ATAN" :num-num "COS" :num-num "SIN" :num-num "TAN" :num-num
+   "LOG" :num-num "LOG10" :num-num "FACTORIAL" :num-num "ANNUITY" :num-num "PRESENT-VALUE" :num-num
+   "RANDOM" :num-num "DATE-OF-INTEGER" :num-num "DAY-OF-INTEGER" :num-num
+   "INTEGER-OF-DATE" :num-num "INTEGER-OF-DAY" :num-num "WHEN-COMPILED" :str-str
    "LENGTH" :str-num "NUMVAL" :str-num "NUMVAL-C" :str-num "ORD" :str-num
    "UPPER-CASE" :str-str "LOWER-CASE" :str-str "TRIM" :str-str "REVERSE" :str-str "CHAR" :str-str
    "CONCATENATE" :str-str "CURRENT-DATE" :str-str})
 
+(declare kind)
+
+(def ^:private alnum-kinds
+  "Functions that compare alphanumeric arguments when the first argument is alphanumeric."
+  {"MAX" :str-str "MIN" :str-str "ORD-MAX" :str-num "ORD-MIN" :str-num})
+
 (defn- fn-kind [ctx e]
-  (or (fn-kinds (:name e)) (throw (ex-info (str "FUNCTION " (:name e) " is not supported")
+  (or (when-let [k (alnum-kinds (:name e))]
+        (when (some-> (first (:args e)) (->> (kind ctx)) #{:alnum :group}) k))
+      (fn-kinds (:name e)) (throw (ex-info (str "FUNCTION " (:name e) " is not supported")
                                            {:type :semantic-error :origin (:origin ctx)}))))
 
 (defn- field-kind [n ref] (if (:refmod ref) :alnum (:kind n)))
@@ -141,6 +155,8 @@
         subs (:subs ref)]
     (when (not= (count dims) (count subs))
       (fail ctx (str (:name ref) " needs " (count dims) " subscript(s), got " (count subs))))
+    (when (some #(= :all (:t %)) subs)
+      (fail ctx (str (:name ref) "(ALL): ALL subscripts are only allowed in function arguments")))
     (push-base ctx n)
     (doseq [[d s] (map vector dims subs)]
       (emit-num ctx s)
@@ -253,14 +269,51 @@
     (emit x)
     (insn ctx Opcodes/AASTORE)))
 
+(def ^:dynamic *compiled-at*
+  "FUNCTION WHEN-COMPILED: the time generate started, in the format of FUNCTION CURRENT-DATE."
+  nil)
+
+(defn- current-date-string []
+  (let [t (java.time.ZonedDateTime/now)
+        off (quot (.getTotalSeconds (.getOffset t)) 60)]
+    (format "%04d%02d%02d%02d%02d%02d%02d%c%02d%02d" (.getYear t) (.getMonthValue t) (.getDayOfMonth t)
+            (.getHour t) (.getMinute t) (.getSecond t) (quot (.getNano t) 10000000)
+            (if (neg? off) \- \+) (quot (abs off) 60) (rem (abs off) 60))))
+
+(def ^:private max-all-elements 4096)
+
+(defn- expand-all
+  "A function argument with ALL subscripts stands for every element of its table, in storage order:
+  X(ALL, 2) is X(1, 2) X(2, 2) …"
+  [ctx arg]
+  (if-not (and (= :ref (:t arg)) (some #(= :all (:t %)) (:subs arg)))
+    [arg]
+    (let [dims (:dims (data/resolve-data (:data ctx) arg))
+          _ (when (not= (count dims) (count (:subs arg)))
+              (fail ctx (str (:name arg) " needs " (count dims) " subscript(s), got " (count (:subs arg)))))
+          choices (map (fn [d s]
+                         (cond (not= :all (:t s)) [s]
+                               (:depending d) (fail ctx (str (:name arg) "(ALL): ALL over an OCCURS DEPENDING ON table is not supported yet"))
+                               :else (map #(hash-map :t :num :v (str %)) (range 1 (inc (:count d))))))
+                       dims (:subs arg))
+          combos (reduce (fn [acc c] (for [xs acc x c] (conj xs x))) [[]] choices)]
+      (when (> (count combos) max-all-elements)
+        (fail ctx (str (:name arg) "(ALL) has " (count combos) " elements; at most " max-all-elements " are supported")))
+      (map #(assoc arg :subs %) combos))))
+
 (defn- emit-fn
   "Pushes a function's result: a BigDecimal for numeric functions, a String otherwise."
-  [ctx {:keys [name args] :as e}]
-  (let [k (fn-kind ctx e)
+  [ctx e]
+  (let [{:keys [name args] :as e} (update e :args #(vec (mapcat (partial expand-all ctx) %)))
+        k (fn-kind ctx e)
         single-ref (and (= 1 (count args)) (= :ref (:t (first args))) (not (:refmod (first args)))
                         (data/resolve-data (:data ctx) (first args)))]
-    (if (and (= name "LENGTH") single-ref (not (:odo single-ref)))
+    (cond
+      (and (= name "LENGTH") single-ref (not (:odo single-ref)))
       (do (ldc ctx (str (:size single-ref))) (rt ctx "num" (str "(" STR ")" BD)))
+      (= name "WHEN-COMPILED")
+      (ldc ctx *compiled-at*)
+      :else
       (do (ldc ctx name)
           (if (= k :num-num)
             (push-array ctx "java/math/BigDecimal" args #(emit-num ctx %))
@@ -1846,7 +1899,8 @@
   "Compiles a jobol AST to JVM bytecode. Returns {:class-name .. :bytes ..}."
   [ast opts]
   (let [ast (special-setup ast)]
-    (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))]
+    (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))
+              *compiled-at* (current-date-string)]
       (generate* ast opts))))
 
 (defn- generate* [ast {:keys [source-file]}]

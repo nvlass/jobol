@@ -785,6 +785,72 @@
                                   "    COMPUTE V = FUNCTION NUMVAL(\"3\") / 2"
                                   "    DISPLAY U \"|\" L \"|\" V \"|\" WITH NO ADVANCING"
                                   "    IF FUNCTION REVERSE(U) = \"OLLEH\" DISPLAY \"Y\" ELSE DISPLAY \"N\" END-IF.")))))
+  (testing "a ( after a function name opens its arguments; -5 in the arguments is a literal"
+    (is (= "gizzard   |-01|+01|+02|+07|20\n"
+           (run-src (free-program ["01 S PIC X(10)." "01 N PIC S99." "01 A PIC 99 VALUE 12."]
+                                  "    MOVE FUNCTION LOWER-CASE(\"A\") TO S"
+                                  "    MOVE FUNCTION LOWER-CASE(FUNCTION LOWER-CASE(\"giZZard\")) TO S"
+                                  "    DISPLAY S \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION MOD(-11, -5) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION MOD(A - 5, 3) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION ORD(FUNCTION CHAR(2)) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION MAX(A - 5, (A + 1) / 13) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    DISPLAY FUNCTION CURRENT-DATE(1:2).")))))
+  (testing "ALL subscripts in function arguments, and the statistical functions"
+    (is (= ["9" "0" "25" "5" "4" "4.5" "9" "2" "5" "9.2" "3.03315" "40" "45" "C" "A"]
+           (-> (run-src (free-program ["01 ARR VALUE \"40597\"." "   02 IND PIC 9 OCCURS 5."
+                                       "01 GRID VALUE \"123456789\"." "   02 ROW OCCURS 3." "      03 CELL PIC 9 OCCURS 3."
+                                       "01 LETTERS VALUE \"BCA\"." "   02 LETTER PIC X OCCURS 3."]
+                                      "    DISPLAY FUNCTION MAX(IND(ALL))"
+                                      "    DISPLAY FUNCTION MIN(IND(ALL))"
+                                      "    DISPLAY FUNCTION SUM(IND(ALL))"
+                                      "    DISPLAY FUNCTION MEAN(IND(ALL))"
+                                      "    DISPLAY FUNCTION ORD-MAX(IND(ALL))"
+                                      "    DISPLAY FUNCTION MIDRANGE(IND(ALL))"
+                                      "    DISPLAY FUNCTION RANGE(IND(ALL))"
+                                      "    DISPLAY FUNCTION ORD-MIN(IND(ALL))"
+                                      "    DISPLAY FUNCTION MEDIAN(IND(ALL))"
+                                      "    DISPLAY FUNCTION VARIANCE(IND(ALL))"
+                                      "    DISPLAY FUNCTION STANDARD-DEVIATION(IND(ALL))(1:7)"
+                                      "    DISPLAY FUNCTION SUM(CELL(ALL, 2) CELL(3, ALL) CELL(1, 1))"
+                                      "    DISPLAY FUNCTION SUM(CELL(ALL, ALL))"
+                                      "    DISPLAY FUNCTION MAX(LETTER(ALL))"
+                                      "    DISPLAY FUNCTION MIN(LETTER(ALL))."))
+               str/split-lines))))
+  (testing "trigonometric, logarithmic, financial, date and random functions"
+    (is (= ["3.14159" "3.14159" "1.0000" "1.0000" "1.0000" "3.0" "120" "0.25" "0.5762" "200"
+            "1" "16010101" "146097" "20001231" "2000366" "146097" "0" "Y" "21"]
+           (-> (run-src (free-program ["01 P PIC 9V9(5)." "01 R PIC 9V9(4)."
+                                       "01 R1 PIC 9V9(9)." "01 R2 PIC 9V9(9)." "01 R3 PIC 9V9(9)."]
+                                      "    COMPUTE P = FUNCTION ACOS(-1) DISPLAY P"
+                                      "    COMPUTE P = 4 * FUNCTION ATAN(1) DISPLAY P"
+                                      "    COMPUTE R ROUNDED = FUNCTION TAN(3.14159265358979 / 4) DISPLAY R"
+                                      "    COMPUTE R ROUNDED = FUNCTION LOG(2.718281828459045) DISPLAY R"
+                                      "    COMPUTE R ROUNDED = FUNCTION COS(0) * FUNCTION SIN(3.14159265358979 / 2) DISPLAY R"
+                                      "    DISPLAY FUNCTION LOG10(1000)"
+                                      "    DISPLAY FUNCTION FACTORIAL(5)"
+                                      "    DISPLAY FUNCTION ANNUITY(0, 4)"
+                                      "    COMPUTE R ROUNDED = FUNCTION ANNUITY(.1, 2) DISPLAY R"
+                                      "    DISPLAY FUNCTION PRESENT-VALUE(.1, 110, 121)"
+                                      "    DISPLAY FUNCTION INTEGER-OF-DATE(16010101)"
+                                      "    DISPLAY FUNCTION DATE-OF-INTEGER(1)"
+                                      "    DISPLAY FUNCTION INTEGER-OF-DATE(20001231)"
+                                      "    DISPLAY FUNCTION DATE-OF-INTEGER(146097)"
+                                      "    DISPLAY FUNCTION DAY-OF-INTEGER(146097)"
+                                      "    DISPLAY FUNCTION INTEGER-OF-DAY(2000366)"
+                                      "    DISPLAY FUNCTION INTEGER-OF-DATE(20010229)"
+                                      "    COMPUTE R1 = FUNCTION RANDOM(5)"
+                                      "    COMPUTE R2 = FUNCTION RANDOM"
+                                      "    COMPUTE R3 = FUNCTION RANDOM(5)"
+                                      "    IF R1 = R3 AND R1 NOT = R2 AND R2 < 1 DISPLAY \"Y\" ELSE DISPLAY \"N\" END-IF"
+                                      "    DISPLAY FUNCTION LENGTH(FUNCTION WHEN-COMPILED)."))
+               str/split-lines))))
+  (testing "ALL subscripts are only allowed in function arguments"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"only allowed in function arguments"
+                          (c/compile-source (free-program ["01 T." "   02 E PIC 9 OCCURS 3."] "    DISPLAY E(ALL)."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"OCCURS DEPENDING ON"
+                          (c/compile-source (free-program ["01 K PIC 9 VALUE 2." "01 T." "   02 E PIC 9 OCCURS 1 TO 3 DEPENDING ON K."]
+                                                          "    DISPLAY FUNCTION SUM(E(ALL)).")))))
   (testing "unknown functions are compile errors"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"FUNCTION FROB is not supported"
                           (c/compile-source (free-program ["01 X PIC 9."] "    COMPUTE X = FUNCTION FROB(1).")))))
