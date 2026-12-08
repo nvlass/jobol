@@ -6,6 +6,7 @@
  {:build {:extra-deps {io.github.clojure/tools.build {:mvn/version "0.10.11"}}
           :extra-paths ["."]}
   :jobol {:main-opts ["-m" "jobol.main"]}
+  :nist {:extra-paths ["nist"] :jvm-opts ["-Xmx3g"] :main-opts ["-m" "jobol.nist"]}
   :test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/url "https://github.com/cognitect-labs/test-runner"

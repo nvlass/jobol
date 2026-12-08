@@ -74,4 +74,15 @@ Take `GO TO … DEPENDING ON` or a new verb as the example:
 2. **AST:** add a transform for each new rule in `xf` in `ast.clj`. A statement transform returns a map with an `:op`; it gets `:line` and `:origin` added automatically.
 3. **Codegen:** add a `case` branch for the `:op` in `gen-stmt*`. Use `emit-loc` to address an item (it pushes buffer, offset, length), `emit-num` / `emit-str` for operand values, `store-num` / `store-str` to write, `gen-stmts` for nested statements, and `fail` for compile errors (they get the source position automatically).
 4. **Runtime:** put anything more than a few instructions into a static method in `Rt` (or a new class), and call it with `rt`. After changing Java, run `clojure -X:build build/javac`.
-5. **Tests:** a unit test in `test/jobol/compiler_test.clj`, and an example with a golden `.out` file if it is worth showing.
+5. **Tests:** a unit test in `test/jobol/compiler_test.clj`, and an example with a golden `.out` file if it is worth showing. Then run the NIST suite (below) to see what else it fixed, or broke.
+
+## The NIST test suite
+
+`clojure -M:nist` runs the NIST COBOL-85 validation suite (CCVS85, 1993). The first run downloads it (3.4 MB, from GnuCOBOL's mirror) into `target/nist/`; `nist/jobol/nist.clj` then does what the suite's own EXEC85 program would:
+
+- splits `newcob.val` into programs (`target/nist/src`), copybooks (`lib`) and input data (`data`);
+- replaces the `XXXXXnnn` placeholders ("X-cards") with file names and implementor names (`x-cards` in `nist.clj`), and comments out optional code that needs a feature switch (a letter in column 7);
+- compiles every program of a module, runs the main programs in order in one directory per module (`target/nist/work/NC` …), since later programs read files earlier ones wrote; `SUBRTN` members are only compiled, for `CALL`;
+- reads each program's report (`REPORT.OUT`, kept as `NAME.rpt`) for its `PASS`/`FAIL*` counts.
+
+It prints a table per module, the most common compile errors, and how each program's status changed since `nist/baseline.edn`. `clojure -M:nist NC SQ` runs some modules, `all` every module including those for features jobol does not have (communication, debugging, report writer, segmentation); `--save-baseline` records the run as the new baseline. Statuses: `pass` (all tests passed), `fail` (some failed), `aborted` (stopped with a runtime error), `no-report`, `timeout` (20 s), `parse` / `semantic` (did not compile), `subroutine` (compiled, only run through `CALL`).
