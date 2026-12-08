@@ -214,6 +214,7 @@
    :erase-eos (constantly "ERASE EOS")
    :prompt (fn ([] {:attrs #{"PROMPT"}}) ([c] {:attrs #{"PROMPT"} :prompt (:v c)}))
    :move (fn [src & dsts] {:op :move :src src :dsts (vec dsts)})
+   :move-corr (fn [src & dsts] {:op :move-corr :src src :dsts (vec dsts)})
    :initialize (fn [& refs] {:op :initialize :refs (vec refs)})
    :set-true (fn [& refs] {:op :set-true :refs (vec refs)})
    :set-to (fn [& xs] {:op :move :src (last xs) :dsts (vec (butlast xs))})
@@ -250,6 +251,8 @@
    :div-by-giving (size-error-phrases (fn [a b & xs] (let [[_ tgts rem] (split-targets xs)]
                                    (cond-> (assign tgts (constantly (bin :div a b)))
                                      rem (assoc :remainder {:ref rem :dividend a :divisor b})))))
+   :add-corr (size-error-phrases (fn [src t] (assoc t :op :add-corr :src src)))
+   :sub-corr (size-error-phrases (fn [src t] (assoc t :op :sub-corr :src src)))
    :compute (size-error-phrases (fn [& xs] (let [e (last xs)] (assign (butlast xs) (constantly e)))))
 
    :if (fn ([c then] {:op :if :cond c :then then :else []})
@@ -318,6 +321,7 @@
    :release (fn ([r] {:op :release :record r}) ([r from] {:op :release :record r :from from}))
    :return (fn [f & xs] (apply merge {:op :return :file f} xs))
    :goto (fn [p] {:op :goto :proc p})
+   :goto-depending (fn [& xs] {:op :goto-depending :procs (vec (butlast xs)) :on (last xs)})
    :stop-run (constantly {:op :stop})
    :goback (constantly {:op :goback})
    :exit-program (constantly {:op :goback})

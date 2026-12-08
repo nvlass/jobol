@@ -463,6 +463,55 @@
   (push-int ctx code)
   (insn ctx Opcodes/IRETURN))
 
+;; ---------------------------------------------------------------- GO TO DEPENDING, CORRESPONDING
+
+(defn- gen-goto-depending
+  "Goes to the n-th procedure when the item's value is n; any other value falls through."
+  [ctx {:keys [procs on]}]
+  (let [labels (vec (repeatedly (count procs) #(Label.)))
+        none (Label.)]
+    (emit-num ctx on)
+    (rt ctx "toInt" (str "(" BD ")I"))
+    (.visitTableSwitchInsn (mv ctx) 1 (count procs) none (into-array Label labels))
+    (doseq [[l p] (map vector labels procs)]
+      (mark ctx l)
+      (gen-return-to-driver ctx (:first (find-proc ctx p))))
+    (mark ctx none)))
+
+(defn- corresponding-pairs
+  "[from to] refs for the items of two groups that have the same name and the same qualifiers below
+  the groups. FILLER and items with REDEFINES or OCCURS are left out, with everything under them.
+  numeric? wants both elementary numeric (ADD, SUBTRACT); else one must be elementary (MOVE)."
+  [ctx src dst numeric?]
+  (let [{:keys [nodes] :as d} (:data ctx)
+        group (fn [r] (let [n (data/resolve-data d r)]
+                        (when (or (empty? (:children n)) (:refmod r))
+                          (fail ctx (str "CORRESPONDING needs group items, " (:name r) " is not one")))
+                        n))
+        items (fn walk [id path]
+                (for [c (:children (nodes id))
+                      :let [n (nodes c)]
+                      :when (and (:name n) (not (:redefines n)) (not (:occurs n)))
+                      :let [p (conj path (:name n))]
+                      item (cons [p n] (walk c p))]
+                  item))
+        a (group src)
+        b (group dst)
+        to (into {} (items (:id b) []))
+        elementary? #(empty? (:children %))
+        ref-to (fn [n r] {:t :ref :name (:name n) :node (:id n) :quals [] :subs (:subs r)})]
+    (for [[p n1] (items (:id a) [])
+          :let [n2 (to p)]
+          :when (and n2 (if numeric?
+                          (every? #(and (elementary? %) (= :numeric (:kind %))) [n1 n2])
+                          (or (elementary? n1) (elementary? n2))))]
+      [(ref-to n1 src) (ref-to n2 dst)])))
+
+(defn- corresponding-assigns [ctx {:keys [src dst rounded] :as s} op]
+  (assoc (select-keys s [:on-size-error :not-on-size-error])
+         :assigns (vec (for [[a b] (corresponding-pairs ctx src dst true)]
+                         {:dst b :rounded rounded :expr {:t :bin :op op :l b :r a}}))))
+
 ;; ---------------------------------------------------------------- files
 
 (defn- find-file [ctx name]
@@ -1389,6 +1438,10 @@
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
     :goto (gen-return-to-driver ctx (:first (find-proc ctx (:proc s))))
+    :goto-depending (gen-goto-depending ctx s)
+    :move-corr (doseq [d (:dsts s), [a b] (corresponding-pairs ctx (:src s) d false)] (gen-move ctx a b))
+    :add-corr (gen-compute ctx (corresponding-assigns ctx s :add))
+    :sub-corr (gen-compute ctx (corresponding-assigns ctx s :sub))
     :stop (gen-stop-run ctx)
     :goback (gen-return-to-driver ctx GOBACK)
     :call (gen-call-program ctx s)

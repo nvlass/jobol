@@ -43,7 +43,7 @@
 
 (def ^:private unsupported
   "Words that start something jobol does not support yet; a parse that fails at one of them says so."
-  #{"RENAMES" "ALTER" "ENTRY" "GLOBAL" "EXTERNAL" "CORRESPONDING" "CORR" "GENERATE"
+  #{"RENAMES" "ALTER" "ENTRY" "GLOBAL" "EXTERNAL" "GENERATE"
     "INITIATE" "TERMINATE" "EXEC" "ALSO" "COMMON" "RECURSIVE" "SCREEN"})
 
 (def ^:private statement-verbs

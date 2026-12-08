@@ -103,11 +103,11 @@ paragraph = WORD <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
-<statement> = display | display-screen | accept | accept-screen | move | initialize | set-true | set-to | set-by
+<statement> = display | display-screen | accept | accept-screen | move | move-corr | initialize | set-true | set-to | set-by
             | search | search-all
-            | add-to | add-giving | sub-from | sub-giving | mul-by | mul-giving
+            | add-to | add-giving | add-corr | sub-from | sub-giving | sub-corr | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
-            | if | evaluate | perform | goto
+            | if | evaluate | perform | goto | goto-depending
             | open | close | read | write | rewrite | delete | start
             | sort | merge | release | return
             | call | cancel
@@ -144,6 +144,8 @@ erase-eol = <'ERASE' 'EOL'>
 erase-eos = <'ERASE' 'EOS'>
 prompt = <'PROMPT' ('CHARACTER'? 'IS'?)> string-lit?
 move = <'MOVE'> operand <'TO'> ref+
+move-corr = <'MOVE' corr> ref <'TO'> ref+
+corr = 'CORRESPONDING' | 'CORR'
 initialize = <'INITIALIZE'> ref+
 set-true = <'SET'> ref+ <'TO' 'TRUE'>
 set-to = <'SET'> ref+ <'TO'> operand
@@ -156,6 +158,8 @@ search-all = <'SEARCH' 'ALL'> ref at-end? search-when (<'END-SEARCH'> | when-end
 
 add-to = <'ADD'> operand+ <'TO'> target+ (size-handlers (<'END-ADD'> | cond-end) | <'END-ADD'?>)
 add-giving = <'ADD'> operand+ (<'TO'> operand)? <'GIVING'> target+ (size-handlers (<'END-ADD'> | cond-end) | <'END-ADD'?>)
+add-corr = <'ADD' corr> ref <'TO'> target (size-handlers (<'END-ADD'> | cond-end) | <'END-ADD'?>)
+sub-corr = <'SUBTRACT' corr> ref <'FROM'> target (size-handlers (<'END-SUBTRACT'> | cond-end) | <'END-SUBTRACT'?>)
 sub-from = <'SUBTRACT'> operand+ <'FROM'> target+ (size-handlers (<'END-SUBTRACT'> | cond-end) | <'END-SUBTRACT'?>)
 sub-giving = <'SUBTRACT'> operand+ <'FROM'> operand <'GIVING'> target+ (size-handlers (<'END-SUBTRACT'> | cond-end) | <'END-SUBTRACT'?>)
 mul-by = <'MULTIPLY'> operand <'BY'> target+ (size-handlers (<'END-MULTIPLY'> | cond-end) | <'END-MULTIPLY'?>)
@@ -279,6 +283,7 @@ varying-after = <'AFTER'> ref <'FROM'> arith <'BY'> arith <'UNTIL'> condition
 test-when = <'WITH'? 'TEST'> ('BEFORE' | 'AFTER')
 
 goto = <'GO' 'TO'?> proc-name
+goto-depending = <'GO' 'TO'?> proc-name+ <'DEPENDING' 'ON'?> ref
 stop-run = <'STOP' 'RUN'>
 goback = <'GOBACK'>
 exit-program = <'EXIT' 'PROGRAM'>

@@ -978,6 +978,46 @@
            (run-src (free-program ["01 AE PIC XXBXX/XX." "01 A0 PIC 0X." "01 S PIC 9(4) COMP SYNC LEFT."]
                                   "    MOVE \"ABCDEF\" TO AE MOVE \"AB\" TO A0 DISPLAY AE \"|\" A0."))))))
 
+(deftest goto-depending-on
+  (is (= "b\nnone\na\n"
+         (run-src (program ["01 K PIC 9."]
+                           "    MOVE 2 TO K PERFORM T THRU T-X"
+                           "    MOVE 5 TO K PERFORM T THRU T-X"
+                           "    MOVE 1 TO K PERFORM T THRU T-X"
+                           "    STOP RUN."
+                           "T. GO TO A B C DEPENDING ON K."
+                           "    DISPLAY \"none\" GO TO T-X."
+                           "A. DISPLAY \"a\" GO TO T-X."
+                           "B. DISPLAY \"b\" GO TO T-X."
+                           "C. DISPLAY \"c\"."
+                           "T-X. EXIT.")))))
+
+(deftest corresponding
+  (is (= (str "ABC  507012-0\n" "ABC  514024-0\n" "ABC  507012-0\n" "SE\n" "ABC  599024-0\n")
+         (run-src (program ["01 A."
+                            "   05 X PIC 99 VALUE 12."
+                            "   05 Y PIC X(3) VALUE \"ABC\"."
+                            "   05 G."
+                            "      10 Z PIC 9 VALUE 7."
+                            "   05 FILLER PIC X VALUE \"F\"."
+                            "   05 W PIC 9 VALUE 1."
+                            "   05 R REDEFINES W PIC X."
+                            "   05 T PIC 9 OCCURS 2."
+                            "01 B."
+                            "   05 Y PIC X(5)."
+                            "   05 Q PIC 9 VALUE 5."
+                            "   05 G."
+                            "      10 Z PIC 99."
+                            "   05 X PIC 999."
+                            "   05 R PIC X VALUE \"-\"."
+                            "   05 T PIC 9 VALUE 0."]
+                           "    MOVE CORRESPONDING A TO B DISPLAY B"
+                           "    ADD CORR A TO B DISPLAY B"
+                           "    SUBTRACT CORR A FROM B ROUNDED DISPLAY B"
+                           "    MOVE 99 TO Z OF B"
+                           "    ADD CORR A TO B ON SIZE ERROR DISPLAY \"SE\" END-ADD"
+                           "    DISPLAY B.")))))
+
 (deftest next-sentence
   (is (= "NEXT\nELSE\n"
          (run-src (free-program ["01 A PIC 9 VALUE 1."]
