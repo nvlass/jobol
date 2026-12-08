@@ -23,7 +23,10 @@ io-section = <'INPUT-OUTPUT' 'SECTION' '.'> (<'FILE-CONTROL' '.'> select*)? <io-
 io-control = 'I-O-CONTROL' '.' skipped-body
 skipped-body = #'(?s)(?:(?!\b(?:INPUT-OUTPUT\s+SECTION|I-O-CONTROL|(?:DATA|PROCEDURE)\s+DIVISION)\b).)*'
 
-select = <'SELECT'> optional? WORD select-clause* <'.'>
+select = <'SELECT'> optional? WORD (select-clause | <ignored-select-clause>)* <'.'>
+ignored-select-clause = 'RESERVE' integer ('AREA' | 'AREAS')?
+                      | 'PADDING' 'CHARACTER'? 'IS'? (literal | WORD)
+                      | 'RECORD' 'DELIMITER' 'IS'? WORD
 optional = <'OPTIONAL'>
 <select-clause> = assign | organization | access | file-status | record-key | alternate-key | relative-key
 assign = <'ASSIGN' 'TO'?> (string-lit | WORD)
@@ -43,16 +46,21 @@ file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 data-division = <'DATA' 'DIVISION' '.'> file-section? (storage-section | linkage-section)*
 file-section = <'FILE' 'SECTION' '.'> (fd | sd)*
-fd = <'FD'> WORD (record-varying | <fd-clause>)* <'.'> data-entry*
+fd = <'FD'> WORD (record-varying | linage | <fd-clause>)* <'.'> data-entry*
 sd = <'SD'> WORD (record-varying | <fd-clause>)* <'.'> data-entry*
 record-varying = <'RECORD' 'IS'? 'VARYING' 'IN'? 'SIZE'?> varying-from? varying-to? <'CHARACTERS'?> depending?
 varying-from = <'FROM'?> integer
 varying-to = <'TO'> integer
+linage = <'LINAGE' 'IS'?> operand <'LINES'?> linage-footing? linage-top? linage-bottom?
+linage-footing = <'WITH'? 'FOOTING' 'AT'?> operand
+linage-top = <'LINES'? 'AT'? 'TOP'> operand
+linage-bottom = <'LINES'? 'AT'? 'BOTTOM'> operand
 fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
           | 'BLOCK' 'CONTAINS'? integer ('TO' integer)? ('RECORDS' | 'CHARACTERS')?
           | 'LABEL' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? ('STANDARD' | 'OMITTED')
           | 'DATA' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? WORD+
           | 'RECORDING' 'MODE'? 'IS'? WORD
+          | 'CODE-SET' 'IS'? WORD
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
 linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
@@ -164,9 +172,14 @@ not-on-size-error = <'NOT' 'ON'? 'SIZE' 'ERROR'> stmts
 rounded = <'ROUNDED'>
 
 open = <'OPEN'> open-group+
-open-group = open-mode WORD+
+open-group = open-mode (WORD <open-option>?)+
+open-option = 'REVERSED' | 'WITH'? 'NO' 'REWIND'
 open-mode = 'INPUT' | 'OUTPUT' | 'EXTEND' | 'I-O'
-close = <'CLOSE'> WORD+
+close = <'CLOSE'> close-file+
+close-file = WORD (close-lock | close-reel | close-no-rewind)?
+close-lock = <'WITH'? 'LOCK'>
+close-reel = <('REEL' | 'UNIT') ('FOR'? 'REMOVAL')?>
+close-no-rewind = <'WITH'? 'NO' 'REWIND'>
 (* AT END / NOT AT END make READ conditional: it then needs END-READ or the sentence period. *)
 (* AT END / INVALID KEY make the I/O verbs conditional: they then need END-x or the sentence period. *)
 read = <'READ'> WORD next? <'RECORD'?> into? key-is?
@@ -180,7 +193,10 @@ not-at-end = <'NOT' 'AT'? 'END'> stmts
 invalid-key = <'INVALID' 'KEY'?> stmts
 not-invalid-key = <'NOT' 'INVALID' 'KEY'?> stmts
 write = <'WRITE'> ref (<'FROM'> operand)? advancing?
-        (key-handlers (<'END-WRITE'> | cond-end) | <'END-WRITE'?>)
+        ((key-handlers | eop-handlers) (<'END-WRITE'> | cond-end) | <'END-WRITE'?>)
+<eop-handlers> = at-eop not-at-eop? | not-at-eop
+at-eop = <'AT'? ('END-OF-PAGE' | 'EOP')> stmts
+not-at-eop = <'NOT' 'AT'? ('END-OF-PAGE' | 'EOP')> stmts
 rewrite = <'REWRITE'> ref (<'FROM'> operand)? (key-handlers (<'END-REWRITE'> | cond-end) | <'END-REWRITE'?>)
 delete = <'DELETE'> WORD <'RECORD'?> (key-handlers (<'END-DELETE'> | cond-end) | <'END-DELETE'?>)
 start = <'START'> WORD start-key? (key-handlers (<'END-START'> | cond-end) | <'END-START'?>)

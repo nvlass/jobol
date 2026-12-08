@@ -121,20 +121,28 @@
                       {:data (vec (concat entries
                                           (for [e entries, nm (:indexed-by e)]
                                             {:level 1 :name nm :pic "S9(9)" :usage "COMP-5" :index true
-                                             :values [{:lo {:t :num :v "1"}}]})))
+                                             :values [{:lo {:t :num :v "1"}}]})
+                                          (for [f fds :when (:linage f)]
+                                            {:level 1 :name "LINAGE-COUNTER" :pic "9(9)" :usage "COMP-5"
+                                             :qualifier (:fd f)})))
                        :fds (mapv :fd fds)
                        :varying (into {} (for [f fds :when (:varying f)] [(:fd f) (:varying f)]))
+                       :linage (into {} (for [f fds :when (:linage f)] [(:fd f) (:linage f)]))
                        :sds (set (map :fd (filter :sd fds)))}))
    :file-section (fn [& fds] {:fds fds})
    :fd (fn [nm & xs]
-         (let [[clauses entries] (split-with :varying xs)]
+         (let [[clauses entries] (split-with (complement :level) xs)]
            (apply merge {:fd nm :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
    :sd (fn [nm & xs]
-         (let [[clauses entries] (split-with :varying xs)]
+         (let [[clauses entries] (split-with (complement :level) xs)]
            (apply merge {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
    :record-varying (fn [& xs] {:varying (apply merge {} xs)})
    :varying-from (fn [n] {:min n})
    :varying-to (fn [n] {:max n})
+   :linage (fn [n & xs] {:linage (apply merge {:lines n} xs)})
+   :linage-footing (fn [n] {:footing n})
+   :linage-top (fn [n] {:top n})
+   :linage-bottom (fn [n] {:bottom n})
    :storage-section (fn [& entries] entries)
    :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) entries))
    :data-entry (fn [level & xs]
@@ -279,12 +287,18 @@
    :open-group (fn [mode & files] {:mode mode :files (vec files)})
    :open-mode {"INPUT" :input "OUTPUT" :output "EXTEND" :extend "I-O" :i-o}
    :close (fn [& files] {:op :close :files (vec files)})
+   :close-file (fn [f & opts] (apply merge {:file f} opts))
+   :close-lock (constantly {:lock true})
+   :close-reel (constantly {:reel true})
+   :close-no-rewind (constantly {:no-rewind true})
    :read (fn [f & xs] (apply merge {:op :read :file f} xs))
    :next (constantly {:next true})
    :into (fn [r] {:into r})
    :key-is (fn [r] {:key r})
    :invalid-key (fn [body] {:invalid-key body})
    :not-invalid-key (fn [body] {:not-invalid-key body})
+   :at-eop (fn [body] {:at-eop body})
+   :not-at-eop (fn [body] {:not-at-eop body})
    :at-end (fn [body] {:at-end body})
    :not-at-end (fn [body] {:not-at-end body})
    :write (fn [rec & xs] (apply merge {:op :write :record rec} (map from-or-clause xs)))

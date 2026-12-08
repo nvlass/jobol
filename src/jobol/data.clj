@@ -166,7 +166,8 @@
                           [fd {:offset (:offset (first recs))
                                :size (apply max (map :size recs))
                                :first-record (:id (first recs))}]))
-     :by-name (group-by :name (map #(assoc % :path (ancestors-of nodes (:id %))) named))
+     :by-name (group-by :name (map #(assoc % :path (concat (ancestors-of nodes (:id %)) (some-> (:qualifier %) list)))
+                                   named))
      :conds (group-by :name (for [n nodes, c (:conds n)]
                               (assoc c :parent (:id n) :path (cons (:name n) (ancestors-of nodes (:id n))))))}))
 

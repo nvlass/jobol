@@ -67,6 +67,12 @@ public final class CobFile {
     private int minSize = -1;
     private int lastLength;
 
+    private boolean locked;
+
+    private int[] linageNext;
+    private int pageLines, footing, top, bottom, linageCounter;
+    private boolean endOfPage;
+
     // keys: {offset in record, length, duplicates allowed (0/1)} * n, primary key first.
     public CobFile(String name, int org, int access, boolean optional, int recordSize, int[] keys) {
         this.name = name;
@@ -90,11 +96,32 @@ public final class CobFile {
         return lastLength;
     }
 
+    // LINAGE: the values the next page uses (data names are read again at OPEN and for each new page).
+    // footing 0 means no FOOTING phrase.
+    public void linage(int lines, int footing, int top, int bottom) {
+        linageNext = new int[] {lines, footing, top, bottom};
+    }
+
+    public int linageCounter() {
+        return linageCounter;
+    }
+
+    // Whether the last WRITE reached the footing area or overflowed the page.
+    public boolean endOfPage() {
+        return endOfPage;
+    }
+
+    // CLOSE WITH LOCK: the file cannot be opened again in this run.
+    public void lock() {
+        if (mode == 0) locked = true;
+    }
+
     // ------------------------------------------------------------------ open / close
 
     public int open(String path, int openMode) {
         lastOpenMode = openMode;
         if (mode != 0) return 41;
+        if (locked) return 38;
         Path p = Paths.get(path.trim());
         boolean exists = Files.exists(p);
         int status = 0;
@@ -138,6 +165,13 @@ public final class CobFile {
         keyOfReference = 0;
         lastKey = null;
         startKey = null;
+        if (linageNext != null && openMode != INPUT) {
+            try {
+                startPage();
+            } catch (IOException e) {
+                return 30;
+            }
+        }
         return status;
     }
 
@@ -157,6 +191,17 @@ public final class CobFile {
             raf = null;
             index = null;
         }
+    }
+
+    // CLOSE REEL / UNIT on a file that is not on reels: no effect but status 07.
+    public int closeReel() {
+        return mode == 0 ? 42 : 7;
+    }
+
+    // CLOSE WITH NO REWIND on a file that is not on a reel: closes it, with status 07.
+    public int closeNoRewind() {
+        int status = close();
+        return status == 0 ? 7 : status;
     }
 
     public void closeQuietly() {
@@ -333,6 +378,7 @@ public final class CobFile {
                 case LINE: {
                     int end = len;
                     while (end > 0 && m[off + end - 1] == ' ') end--;
+                    if (linageNext != null) return writeLinage(m, off, end, advancing, lines);
                     if (advancing == 2) feed(lines, true);
                     out.write(m, off, end);
                     if (advancing == 1) feed(lines, false);
@@ -340,6 +386,7 @@ public final class CobFile {
                     return 0;
                 }
                 case SEQUENTIAL:
+                    if (linageNext != null) return writeLinage(m, off, len, advancing, lines);
                     writeSlot(slotCount(), m, off, LIVE, len);
                     return 0;
                 case RELATIVE: {
@@ -373,6 +420,55 @@ public final class CobFile {
         } catch (IOException e) {
             return 30;
         }
+    }
+
+    // A LINE file gets the blank lines that position each record on its page; a record file only
+    // keeps LINAGE-COUNTER. Without ADVANCING a WRITE advances one line after the record.
+    private int writeLinage(byte[] m, int off, int len, int advancing, int lines) throws IOException {
+        boolean after = advancing == 2;
+        endOfPage = false;
+        if (lines < 0) {
+            if (!after) record(m, off, len);
+            newPage();
+            if (after) record(m, off, len);
+            return 0;
+        }
+        int n = advancing == 0 ? 1 : lines;
+        if (linageCounter + n > pageLines) {
+            if (!after) record(m, off, len);
+            newPage();
+            if (after) record(m, off, len);
+            endOfPage = true;
+            return 0;
+        }
+        if (after) { blank(n - 1); record(m, off, len); }
+        else { record(m, off, len); blank(n - 1); }
+        linageCounter += n;
+        endOfPage = footing > 0 && linageCounter >= footing;
+        return 0;
+    }
+
+    private void record(byte[] m, int off, int len) throws IOException {
+        if (org == LINE) { out.write(m, off, len); out.write('\n'); }
+        else writeSlot(slotCount(), m, off, LIVE, len);
+    }
+
+    private void blank(int n) throws IOException {
+        if (org == LINE) for (int i = 0; i < n; i++) out.write('\n');
+    }
+
+    private void newPage() throws IOException {
+        blank(pageLines - linageCounter + bottom);
+        startPage();
+    }
+
+    private void startPage() throws IOException {
+        pageLines = Math.max(1, linageNext[0]);
+        footing = linageNext[1] > 0 && linageNext[1] <= pageLines ? linageNext[1] : 0;
+        top = Math.max(0, linageNext[2]);
+        bottom = Math.max(0, linageNext[3]);
+        blank(top);
+        linageCounter = 1;
     }
 
     private void feed(int lines, boolean before) throws IOException {

@@ -318,7 +318,7 @@
       (do (emit-num ctx src) (store-num ctx n dk false))
 
       :else
-      (do (emit-str ctx src (if (= sk :group) :raw :move))
+      (do (emit-str ctx src (if (or (= sk :group) (and (= dk :group) (= :ref (:t src)))) :raw :move))
           (store-str ctx n dk)))))
 
 (defn- gen-assign [ctx {:keys [dst expr rounded]}]
@@ -602,16 +602,34 @@
     (or (some->> (:fd n) (find-file ctx))
         (fail ctx (str verb " needs a record name of an FD, got " (:name record))))))
 
+(defn- push-linage
+  "Hands the LINAGE clause's current values to the file, which uses them at OPEN and for each new page."
+  [ctx file]
+  (when-let [lin (:linage file)]
+    (push-file ctx file)
+    (doseq [k [:lines :footing :top :bottom]]
+      (if-let [v (k lin)]
+        (do (emit-num ctx v) (rt ctx "toInt" (str "(" BD ")I")))
+        (push-int ctx 0)))
+    (invoke-file ctx "linage" "(IIII)V")))
+
+(defn- store-linage-counter [ctx file]
+  (when (:linage file)
+    (gen-store-int ctx {:t :ref :name "LINAGE-COUNTER" :quals [(:name file)] :subs []}
+                   #(do (push-file ctx file) (invoke-file ctx "linageCounter" "()I")))))
+
 (defn- gen-open [ctx {:keys [groups]}]
   (doseq [{:keys [mode files]} groups, f files]
     (let [file (find-file ctx f)]
       (when (and (= mode :i-o) (= :line (:org (:sel file))))
         (fail ctx (str "OPEN I-O of LINE SEQUENTIAL file " f " is not supported")))
+      (push-linage ctx file)
       (push-file ctx file)
       (emit-path ctx file)
       (push-int ctx ({:input 1 :output 2 :extend 3 :i-o 4} mode))
       (invoke-file ctx "open" (str "(" STR "I)I"))
-      (gen-status ctx file 30 "OPEN"))))
+      (gen-status ctx file 30 "OPEN")
+      (store-linage-counter ctx file))))
 
 (defn- gen-read [ctx {:keys [file into next key at-end not-at-end] :as s}]
   (let [file (find-file ctx file)
@@ -648,9 +666,24 @@
     (emit-num ctx dep)
     (rt ctx "toInt" (str "(" BD ")I"))))
 
+(defn- gen-end-of-page [ctx file {:keys [at-eop not-at-eop]}]
+  (when (or at-eop not-at-eop)
+    (let [no (Label.) end (Label.)]
+      (push-file ctx file)
+      (invoke-file ctx "endOfPage" "()Z")
+      (jump ctx Opcodes/IFEQ no)
+      (gen-stmts ctx at-eop)
+      (jump ctx Opcodes/GOTO end)
+      (mark ctx no)
+      (gen-stmts ctx not-at-eop)
+      (mark ctx end))))
+
 (defn- gen-write [ctx {:keys [record from advancing lines] :as s}]
   (let [file (record-file ctx record "WRITE")]
+    (when (and (or (:at-eop s) (:not-at-eop s)) (not (:linage file)))
+      (fail ctx (str "END-OF-PAGE needs a LINAGE clause on " (:name file))))
     (when from (gen-move ctx from record))
+    (push-linage ctx file)
     (push-file ctx file)
     (emit-record ctx file record)
     (push-int ctx ({nil 0 :before 1 :after 2} advancing))
@@ -661,8 +694,10 @@
     (invoke-file ctx "write" "([BIIIII)I")
     (gen-io-result ctx file "WRITE"
                    (assoc (key-phrases s)
-                          :on-success #(when (= :sequential (:access (:sel file)))
-                                         (store-relative-key ctx file))))))
+                          :on-success #(do (when (= :sequential (:access (:sel file)))
+                                             (store-relative-key ctx file))
+                                           (store-linage-counter ctx file)
+                                           (gen-end-of-page ctx file s))))))
 
 (defn- gen-rewrite [ctx {:keys [record from] :as s}]
   (let [file (record-file ctx record "REWRITE")]
@@ -780,11 +815,14 @@
     (mark ctx end)))
 
 (defn- gen-close [ctx {:keys [files]}]
-  (doseq [f files]
+  (doseq [{f :file :keys [lock reel no-rewind]} files]
     (let [file (find-file ctx f)]
       (push-file ctx file)
-      (invoke-file ctx "close" "()I")
-      (gen-status ctx file 30 "CLOSE"))))
+      (invoke-file ctx (cond reel "closeReel" no-rewind "closeNoRewind" :else "close") "()I")
+      (gen-status ctx file 30 "CLOSE")
+      (when lock
+        (push-file ctx file)
+        (invoke-file ctx "lock" "()V")))))
 
 (defn- gen-stop-run [ctx]
   (.visitTypeInsn (mv ctx) Opcodes/NEW "jobol/rt/StopRun")
@@ -1582,6 +1620,7 @@
                                (cons {:ref (:record-key sel)} (:alternate-keys sel))))]
                [nm {:field (str "F$" i) :name nm :sel sel :area area :status (:status sel)
                     :varying (get-in ast [:varying nm])
+                    :linage (get-in ast [:linage nm])
                     :key-ids (mapv :id keys) :key-specs (vec (mapcat :spec keys))}])))
           selects)))
 
