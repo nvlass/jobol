@@ -131,7 +131,12 @@
                             "01 H PIC X(4)."]
                            "    MOVE G TO H DISPLAY H"
                            "    DISPLAY G2X"
-                           "    MOVE \"XYZW\" TO G DISPLAY G.")))))
+                           "    MOVE \"XYZW\" TO G DISPLAY G."))))
+  (testing "a numeric item moved to a group sends its stored characters, sign included"
+    (is (= "+00007\n"
+           (run-src (program ["01 N PIC S9(5) SIGN LEADING SEPARATE VALUE 7."
+                              "01 G." "   05 F PIC X." "   05 R PIC 9(5)."]
+                             "    MOVE N TO G DISPLAY G."))))))
 
 (deftest compile-errors-carry-line-numbers
   (let [e (try (c/compile-source (program ["01 X PIC 9."] "    MOVE 1 TO X" "    ADD 1 TO NOPE."))
@@ -154,6 +159,62 @@
 
 (defn- temp-path [suffix]
   (str (doto (java.io.File/createTempFile "jobol" suffix) (.delete))))
+
+(defn- linage-program [path fd-clauses data & proc]
+  (str/join "\n" (concat [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                          "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION." "FILE-CONTROL."
+                          (str "    SELECT F ASSIGN TO \"" path "\" ORGANIZATION LINE SEQUENTIAL.")
+                          "DATA DIVISION." "FILE SECTION." (str "FD F " fd-clauses ".") "01 R PIC X(5)."
+                          "WORKING-STORAGE SECTION."]
+                         data
+                         ["PROCEDURE DIVISION."]
+                         proc)))
+
+(deftest file-clauses
+  (testing "RESERVE, PADDING, RECORD DELIMITER and NO REWIND are accepted; CLOSE REEL gives 07; CLOSE WITH LOCK stops a reopen"
+    (let [path (temp-path ".dat")]
+      (is (= "07|00|38\n"
+             (run-src (file-program path (str "RESERVE 2 AREAS PADDING CHARACTER IS \"*\""
+                                              " RECORD DELIMITER IS STANDARD-1 FILE STATUS IS FS")
+                                    ["01 FS PIC XX." "01 S PIC XX." "01 S2 PIC XX."]
+                                    "    OPEN OUTPUT F WITH NO REWIND"
+                                    "    WRITE R FROM \"A\""
+                                    "    CLOSE F REEL MOVE FS TO S2"
+                                    "    CLOSE F WITH LOCK MOVE FS TO S"
+                                    "    OPEN INPUT F"
+                                    "    DISPLAY S2 \"|\" S \"|\" FS."))))))
+  (testing "LINAGE with FOOTING, TOP and BOTTOM: LINAGE-COUNTER, END-OF-PAGE and the page's blank lines"
+    (let [path (temp-path ".txt")]
+      (is (= "2-\n3-\n4E\n5E\n1E\n2-\n"
+             (run-src (linage-program path "LINAGE IS 5 LINES WITH FOOTING AT 4 LINES AT TOP 1 LINES AT BOTTOM 2"
+                                      ["01 I PIC 9." "01 D PIC 9." "01 X PIC X."]
+                                      "    OPEN OUTPUT F"
+                                      "    PERFORM VARYING I FROM 1 BY 1 UNTIL I > 6"
+                                      "        WRITE R FROM I"
+                                      "            AT END-OF-PAGE MOVE \"E\" TO X"
+                                      "            NOT AT EOP MOVE \"-\" TO X"
+                                      "        END-WRITE"
+                                      "        MOVE LINAGE-COUNTER OF F TO D"
+                                      "        DISPLAY D X"
+                                      "    END-PERFORM"
+                                      "    CLOSE F."))))
+      (is (= "\n1\n2\n3\n4\n5\n\n\n\n6\n" (slurp path)))))
+  (testing "LINAGE from a data item is read again for each new page; AFTER ADVANCING and PAGE"
+    (let [path (temp-path ".txt")]
+      (is (= "311\n"
+             (run-src (linage-program path "LINAGE N"
+                                      ["01 N PIC 9 VALUE 3." "01 D1 PIC 9." "01 D2 PIC 9." "01 D3 PIC 9."]
+                                      "    OPEN OUTPUT F"
+                                      "    WRITE R FROM \"A\" AFTER ADVANCING 2 LINES"
+                                      "    MOVE LINAGE-COUNTER TO D1"
+                                      "    MOVE 2 TO N"
+                                      "    WRITE R FROM \"B\" AFTER 1"
+                                      "    MOVE LINAGE-COUNTER TO D2"
+                                      "    WRITE R FROM \"C\" AFTER PAGE"
+                                      "    MOVE LINAGE-COUNTER TO D3"
+                                      "    CLOSE F"
+                                      "    DISPLAY D1 D2 D3."))))
+      (is (= "\nA\nB\n\nC\n" (slurp path))))))
 
 (deftest record-sequential-round-trip
   (let [path (temp-path ".dat")]
