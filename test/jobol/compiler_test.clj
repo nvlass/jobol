@@ -98,7 +98,29 @@
            (run-src (program ["01 I PIC 9 VALUE 5."]
                              "    PERFORM WITH TEST AFTER UNTIL I > 1"
                              "        DISPLAY \"once\""
-                             "    END-PERFORM."))))))
+                             "    END-PERFORM.")))))
+  (testing "VARYING … AFTER augments the outer variable before resetting the inner one"
+    (is (= "11 12 13 22 23 33 |44\n"
+           (run-src (program ["01 I PIC 9." "01 J PIC 9." "01 S PIC X(30) VALUE SPACES." "01 P PIC 99 VALUE 1."]
+                             "    PERFORM ADD-IJ VARYING I FROM 1 BY 1 UNTIL I > 3"
+                             "        AFTER J FROM I BY 1 UNTIL J > 3"
+                             "    DISPLAY S(1:P - 1) \"|\" I J"
+                             "    STOP RUN."
+                             "ADD-IJ. STRING I J \" \" DELIMITED BY SIZE INTO S POINTER P.")))))
+  (testing "three levels, and WITH TEST AFTER"
+    (is (= "24|11 12 21 22 |22\n"
+           (run-src (program ["01 A PIC 9." "01 B PIC 9." "01 C PIC 9." "01 N PIC 99 VALUE 0."
+                              "01 I PIC 9." "01 J PIC 9." "01 S PIC X(30) VALUE SPACES." "01 P PIC 99 VALUE 1."]
+                             "    PERFORM CNT VARYING A FROM 1 BY 1 UNTIL A > 2"
+                             "        AFTER B FROM 1 BY 1 UNTIL B > 3"
+                             "        AFTER C FROM 1 BY 1 UNTIL C > 4"
+                             "    PERFORM ADD-IJ WITH TEST AFTER"
+                             "        VARYING I FROM 1 BY 1 UNTIL I >= 2"
+                             "        AFTER J FROM 1 BY 1 UNTIL J >= 2"
+                             "    DISPLAY N \"|\" S(1:P - 1) \"|\" I J"
+                             "    STOP RUN."
+                             "CNT. ADD 1 TO N."
+                             "ADD-IJ. STRING I J \" \" DELIMITED BY SIZE INTO S POINTER P."))))))
 
 (deftest group-moves-and-redefines
   (is (= "AB12\n12\nXYZW\n"

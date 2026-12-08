@@ -271,8 +271,9 @@
    :times (fn [n] {:loop :times :n n})
    :until (fn [& xs] {:loop :until :after (boolean (some :after xs)) :cond (last xs)})
    :varying (fn [& xs]
-              (let [[tw [v from by c]] (if (contains? (first xs) :after) [(first xs) (rest xs)] [nil xs])]
-                {:loop :varying :after (boolean (:after tw)) :var v :from from :by by :cond c}))
+              (let [[tw [v from by c & afters]] (if (contains? (first xs) :after) [(first xs) (rest xs)] [nil xs])]
+                {:loop :varying :after (boolean (:after tw)) :var v :from from :by by :cond c :afters (vec afters)}))
+   :varying-after (fn [v from by c] {:var v :from from :by by :cond c})
    :test-when (fn [s] {:after (= s "AFTER")})
    :open (fn [& groups] {:op :open :groups (vec groups)})
    :open-group (fn [mode & files] {:mode mode :files (vec files)})

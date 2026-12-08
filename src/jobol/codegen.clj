@@ -888,14 +888,34 @@
                  (if (:after lp)
                    (do (body-fn inner) (gen-jump ctx (:cond lp) false top))
                    (do (gen-jump ctx (:cond lp) true end) (body-fn inner) (jump ctx Opcodes/GOTO top))))
-      :varying (let [v (:var lp)]
-                 (gen-assign ctx {:dst v :expr (:from lp)})
-                 (mark ctx top)
+      :varying (let [lvs (vec (cons lp (:afters lp)))
+                     n (count lvs)
+                     init #(gen-assign ctx {:dst (:var %) :expr (:from %)})
+                     step #(gen-assign ctx {:dst (:var %) :expr {:t :bin :op :add :l (:var %) :r (:by %)}})]
+                 (run! init lvs)
                  (if (:after lp)
-                   (do (body-fn inner) (gen-jump ctx (:cond lp) true end))
-                   (do (gen-jump ctx (:cond lp) true end) (body-fn inner)))
-                 (gen-assign ctx {:dst v :expr {:t :bin :op :add :l v :r (:by lp)}})
-                 (jump ctx Opcodes/GOTO top)))
+                   (do (mark ctx top)
+                       (body-fn inner)
+                       (doseq [i (range (dec n) -1 -1)]
+                         (let [next (if (zero? i) end (Label.))]
+                           (gen-jump ctx (:cond (lvs i)) true next)
+                           (step (lvs i))
+                           (run! init (subvec lvs (inc i)))
+                           (jump ctx Opcodes/GOTO top)
+                           (when (pos? i) (mark ctx next)))))
+                   (let [tests (vec (repeatedly n #(Label.)))
+                         resets (vec (repeatedly n #(Label.)))]
+                     (doseq [i (range n)]
+                       (mark ctx (tests i))
+                       (gen-jump ctx (:cond (lvs i)) true (if (zero? i) end (resets i))))
+                     (body-fn inner)
+                     (step (peek lvs))
+                     (jump ctx Opcodes/GOTO (peek tests))
+                     (doseq [i (range (dec n) 0 -1)]
+                       (mark ctx (resets i))
+                       (step (lvs (dec i)))
+                       (init (lvs i))
+                       (jump ctx Opcodes/GOTO (tests (dec i))))))))
     (mark ctx end)))
 
 ;; ---------------------------------------------------------------- SEARCH
