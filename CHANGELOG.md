@@ -9,6 +9,7 @@
 - **Files:** `RECORD IS VARYING … DEPENDING ON` (each record keeps its length), `START … KEY IS`, and `START` on a partial key (an item that begins where a key begins).
 - **`PERFORM … VARYING … AFTER`**, any number of levels, with `TEST BEFORE` or `TEST AFTER`.
 - **File clauses:** `LINAGE` with `FOOTING`, `TOP`, `BOTTOM`, `LINAGE-COUNTER` and `WRITE … AT END-OF-PAGE`; `CLOSE … WITH LOCK` (status `38` on a later `OPEN`); `CLOSE REEL | UNIT | WITH NO REWIND` (status `07`). `RESERVE`, `PADDING CHARACTER`, `RECORD DELIMITER`, `CODE-SET` and `OPEN … REVERSED | NO REWIND` are accepted with no effect.
+- **`GO TO … DEPENDING ON`** and **`CORRESPONDING`** (`MOVE`, `ADD`, `SUBTRACT`).
 - **`IS EXTERNAL`** records in `WORKING-STORAGE`, shared by name between the programs of a run.
 - **Parse errors** name the word that could not be parsed, list what would have been accepted there in plain words, and say when a construct is not supported yet (`JUSTIFIED is not supported yet`).
 - **Fixed:** an arithmetic statement with several receivers computes its result once, so a receiver that is also an operand (`DIVIDE 2 INTO A GIVING B A C`) no longer changes the result for the ones after it. `ROUNDED` works for numeric-edited receivers. A floating `$`, `+` or `-` goes right next to the first digit when a comma or `B` follows the floating string (`$$$,999.99` edits 987.65 as `   $987.65`). An alphanumeric value moved to a numeric-edited item is edited. `STRING` sends a numeric item's stored characters, sign included, and so does a `MOVE` of a numeric item to a group.

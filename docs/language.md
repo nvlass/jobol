@@ -49,6 +49,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 
 - **Structure:** paragraphs and sections, `DECLARATIVES`, `PROCEDURE DIVISION USING …`.
 - **Data movement:** `MOVE` (elementary and group, with COBOL truncation, padding and editing), `INITIALIZE`, `SET … TO TRUE`, `SET … TO value`, `SET index … UP BY | DOWN BY n`.
+- **`CORRESPONDING`** (or `CORR`): `MOVE CORR a TO b`, `ADD CORR a TO b [ROUNDED]`, `SUBTRACT CORR a FROM b [ROUNDED]`, the last two with `ON SIZE ERROR`. Items of the two groups pair up when they have the same name and the same qualifiers below `a` and `b`; `FILLER` and items with `REDEFINES` or `OCCURS` are left out, with everything under them. `MOVE` takes pairs where at least one item is elementary, `ADD` and `SUBTRACT` pairs of elementary numeric items.
 - **Tables:**
   - `SEARCH table [VARYING item] [AT END …] WHEN condition … [WHEN …] [END-SEARCH]`: a linear search from the current value of the table's first index (or the `VARYING` item, when that is one of the table's own indexes) to the end of the table. The first `WHEN` that is true runs, and the index is left pointing at the entry it matched. A `VARYING` item that is not one of the table's indexes is incremented in step.
   - `SEARCH ALL table [AT END …] WHEN key = value [AND key = value …] … [END-SEARCH]`: a binary search over the declared keys, in their declared order. The table must be sorted on them; with duplicate keys, which of the equal entries is found is not defined (as in COBOL).
@@ -58,7 +59,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **Conditions:** comparisons (`=`, `<`, `>`, `<=`, `>=`, `NOT`, and the word forms `EQUAL TO`, `GREATER THAN` …), `AND`/`OR`/`NOT` with parentheses, condition names, class tests `IS [NOT] NUMERIC | ALPHABETIC`. Alphanumeric comparisons pad the shorter side with spaces.
 
   Abbreviated combined relations leave out the subject, or the subject and the operator, which then come from the relation before: `A = 1 OR 5` is `A = 1 OR A = 5`, and `A > 1 AND < 9` is `A > 1 AND A < 9`. A bare name there is a condition name if one exists by that name, and otherwise the object of an abbreviated relation (`A = B OR C` compares `A` with `C`).
-- **Control:** `IF … [ELSE] … END-IF`, `EVALUATE … END-EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL` with any number of `AFTER … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`, `NEXT SENTENCE` (continue after the next period).
+- **Control:** `IF … [ELSE] … END-IF`, `EVALUATE … END-EVALUATE` (with a subject or `TRUE`, `ALSO`-less, `THRU` ranges, several `WHEN`s per branch, `WHEN OTHER`), `PERFORM` (out of line, `THRU`, inline with `END-PERFORM`, `n TIMES`, `UNTIL`, `VARYING … FROM … BY … UNTIL` with any number of `AFTER … FROM … BY … UNTIL`, `WITH TEST AFTER`), `GO TO`, `GO TO p1 p2 … DEPENDING ON n` (goes to the n-th procedure; any other value of n carries on with the next statement), `EXIT`, `EXIT PERFORM`, `EXIT PARAGRAPH`, `CONTINUE`, `NEXT SENTENCE` (continue after the next period).
 
   Without their `END-` words, `IF`, `EVALUATE`, `SEARCH` and statements with `AT END`, `INVALID KEY`, `SIZE ERROR`, `OVERFLOW` or `EXCEPTION` phrases end at the period, or where the statement around them continues: at its `ELSE`, `WHEN` (not for `EVALUATE` and `SEARCH`, which have `WHEN`s of their own) or `END-` word. An `ELSE` belongs to the nearest `IF` that has none, so `IF A IF B X ELSE Y ELSE Z.` works as in COBOL-85.
 
@@ -109,9 +110,8 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 | `OCCURS DEPENDING ON` that is not last in its record, or inside another `OCCURS` | IBM's "complex ODO" |
 | Variable-length records without `RECORD IS VARYING` | A record shorter than the file's largest is written at the full length |
 | Condition names on keys in a `SEARCH ALL … WHEN` | Write `KEY(IDX) = value` instead |
-| `GO TO … DEPENDING ON`, `ALTER`, `ENTRY` | |
+| `ALTER`, `ENTRY` | |
 | `EVALUATE … ALSO` | |
-| `CORRESPONDING` (`MOVE`, `ADD`, `SUBTRACT`) | |
 | Level 66 `RENAMES` | |
 | `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
