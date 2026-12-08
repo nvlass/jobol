@@ -55,7 +55,7 @@ linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
 data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
-<data-clause> = picture | value | occurs | redefines | usage
+<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero
 
 picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
 pic-string = #'(?:[ABSXVPZ$*+\-,/0-9]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
@@ -67,6 +67,11 @@ depending = <'DEPENDING' 'ON'?> ref
 occurs-key = ('ASCENDING' | 'DESCENDING') <'KEY'? 'IS'?> WORD+
 indexed-by = <'INDEXED' 'BY'?> WORD+
 redefines = <'REDEFINES'> WORD
+sign-clause = <('SIGN' 'IS'?)?> ('LEADING' | 'TRAILING') separate?
+separate = <'SEPARATE' 'CHARACTER'?>
+sync = <('SYNCHRONIZED' | 'SYNC') ('LEFT' | 'RIGHT')?>
+justified = <('JUSTIFIED' | 'JUST') 'RIGHT'?>
+blank-zero = <'BLANK' 'WHEN'? ('ZERO' | 'ZEROS' | 'ZEROES')>
 usage = <('USAGE' 'IS'?)?> usage-kind
 usage-kind = 'DISPLAY' | 'COMP' | 'COMP-1' | 'COMP-2' | 'COMP-3' | 'COMP-4' | 'COMP-5' | 'BINARY'
            | 'COMPUTATIONAL' | 'COMPUTATIONAL-1' | 'COMPUTATIONAL-2' | 'COMPUTATIONAL-3'

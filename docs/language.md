@@ -20,7 +20,13 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 ## Data
 
 - **Levels** 01–49, 77, and 88 condition names (several values, `THRU` ranges, used with `IF name` and `SET name TO TRUE`).
-- **`PICTURE`:** `X`, `A`, `9`, `S`, `V`, and numeric editing: `Z`, `*`, `$`, `,`, `.`, `+`, `-`, `CR`, `DB`, `B`, `0`, `/`, with floating `$$$` / `+++` / `---`.
+- **`PICTURE`:** `X`, `A`, `9`, `S`, `V`, `P`, and numeric editing: `Z`, `*`, `$`, `,`, `.`, `+`, `-`, `CR`, `DB`, `B`, `0`, `/`, with floating `$$$` / `+++` / `---`.
+  - **`P`** marks digit positions that are not stored: `99PPP` holds a multiple of 1000 in two bytes, and `PPP99` or `VPPP99` holds hundred-thousandths. Moved to an alphanumeric item, the trailing `P`s of `99PPP` become zeros.
+  - **Alphanumeric editing:** `X`, `A` and `9` with `B`, `0` and `/` insertions (`XXBXX/XX`). A value moved in fills the `X`, `A` and `9` positions from the left, and the insertions are added.
+- **`SIGN [IS] LEADING | TRAILING [SEPARATE [CHARACTER]]`** on a signed `DISPLAY` item, or on a group to apply to the items in it. Without `SEPARATE`, the sign is overpunched on the first or last digit; with it, it takes a byte of its own holding `+` or `-`.
+- **`JUSTIFIED RIGHT`:** a value moved into the item is aligned to the right, losing its leftmost characters when too long. Not applied to reference-modified receivers.
+- **`BLANK WHEN ZERO`** on numeric `DISPLAY` and numeric-edited items: storing zero fills the item with spaces.
+- **`SYNCHRONIZED [LEFT | RIGHT]`** is accepted and has no effect: items are never aligned with slack bytes.
 - **`VALUE`** (literals and figurative constants), **`REDEFINES`**, **`FILLER`**.
 - **`OCCURS n [TIMES]`** (nested), **`OCCURS m TO n [TIMES] DEPENDING ON item`**, with **`ASCENDING | DESCENDING KEY IS name …`** (for `SEARCH ALL`) and **`INDEXED BY name …`**.
   - **Index names** hold an occurrence number (1 for the first entry) and start at 1. Use them as subscripts (`ITEM(IDX)`, `ITEM(IDX + 1)`), and change them with `SET`. `USAGE INDEX` declares an item that can hold one.
@@ -103,8 +109,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 | `EVALUATE … ALSO` | |
 | `CORRESPONDING` (`MOVE`, `ADD`, `SUBTRACT`) | |
 | `RECORD IS VARYING`, `RECORD DELIMITER`, `PADDING`, `LINAGE`, `CODE-SET`, `RESERVE`, `CLOSE … WITH LOCK` | |
-| `P` (scaling) in a `PICTURE` | |
-| `SIGN … SEPARATE`, `JUSTIFIED`, `BLANK WHEN ZERO`, `SYNCHRONIZED`, level 66 `RENAMES` | |
+| Level 66 `RENAMES` | |
 | `SPECIAL-NAMES` | Skipped: `DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`, alphabets and class names have no effect |
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |

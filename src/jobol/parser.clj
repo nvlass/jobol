@@ -43,7 +43,7 @@
 
 (def ^:private unsupported
   "Words that start something jobol does not support yet; a parse that fails at one of them says so."
-  #{"JUSTIFIED" "JUST" "SYNCHRONIZED" "SYNC" "RENAMES" "SIGN" "BLANK" "RESERVE" "LINAGE" "CODE-SET"
+  #{"RENAMES" "RESERVE" "LINAGE" "CODE-SET"
     "PADDING" "DELIMITER" "ALTER" "ENTRY" "GLOBAL" "EXTERNAL" "CORRESPONDING" "CORR" "GENERATE"
     "INITIATE" "TERMINATE" "EXEC" "ALSO" "COMMON" "RECURSIVE" "SCREEN"})
 
