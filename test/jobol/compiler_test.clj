@@ -1018,6 +1018,46 @@
                            "    ADD CORR A TO B ON SIZE ERROR DISPLAY \"SE\" END-ADD"
                            "    DISPLAY B.")))))
 
+(deftest evaluate-also
+  (is (= "1X\nrange\nbig\nother\ntf\ngt\n"
+         (run-src (program ["01 A PIC 9." "01 B PIC X." "01 C PIC 99." "   88 C-BIG VALUE 50 THRU 99."]
+                           "    MOVE 1 TO A MOVE \"X\" TO B MOVE 0 TO C PERFORM E"
+                           "    MOVE 3 TO A MOVE \"Z\" TO B MOVE 20 TO C PERFORM E"
+                           "    MOVE \"Y\" TO B MOVE 60 TO C PERFORM E"
+                           "    MOVE 9 TO A MOVE \"Q\" TO B MOVE 5 TO C PERFORM E"
+                           "    EVALUATE TRUE ALSO FALSE"
+                           "        WHEN A = 9 ALSO C-BIG DISPLAY \"tf\""
+                           "    END-EVALUATE"
+                           "    EVALUATE A > 5"
+                           "        WHEN TRUE DISPLAY \"gt\""
+                           "        WHEN FALSE DISPLAY \"le\""
+                           "    END-EVALUATE"
+                           "    STOP RUN."
+                           "E. EVALUATE A ALSO B ALSO TRUE ALSO C-BIG"
+                           "     WHEN 1 ALSO \"X\" ALSO ANY ALSO ANY"
+                           "         DISPLAY \"1X\""
+                           "     WHEN 2 THRU 4 ALSO NOT \"Y\" ALSO C > 10"
+                           "         ALSO FALSE"
+                           "         DISPLAY \"range\""
+                           "     WHEN ANY ALSO ANY ALSO ANY ALSO TRUE"
+                           "         DISPLAY \"big\""
+                           "     WHEN OTHER DISPLAY \"other\""
+                           "   END-EVALUATE.")))))
+
+(deftest renames
+  (is (= "AB123|123|AB123CD\n124\nXY999CD\n"
+         (run-src (program ["01 REC."
+                            "   05 F1 PIC X(2) VALUE \"AB\"."
+                            "   05 F2 PIC 9(3) VALUE 123."
+                            "   05 F3 PIC X(2) VALUE \"CD\"."
+                            "66 R12 RENAMES F1 THRU F2."
+                            "66 R2 RENAMES F2."
+                            "66 RALL RENAMES F1 THROUGH F3."
+                            "01 OTHER-REC PIC X(4) VALUE \"ZZZZ\"."]
+                           "    DISPLAY R12 \"|\" R2 OF REC \"|\" RALL"
+                           "    ADD 1 TO R2 DISPLAY F2"
+                           "    MOVE \"XY999\" TO R12 DISPLAY REC.")))))
+
 (deftest next-sentence
   (is (= "NEXT\nELSE\n"
          (run-src (free-program ["01 A PIC 9 VALUE 1."]
@@ -1096,5 +1136,5 @@
     (testing "statement verbs are summarized"
       (is (re-find #"Expected .*\bOF\b.*, a statement$" (nth (msg (free-program ["01 A PIC 9."] "    MOVE 1 TO A 2.")) 2))))
     (testing "a construct jobol does not support yet"
-      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3).", "66 B RENAMES A."] "    GOBACK.")) 2)
-                            "RENAMES is not supported yet")))))
+      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3) GLOBAL."] "    GOBACK.")) 2)
+                            "GLOBAL is not supported yet")))))

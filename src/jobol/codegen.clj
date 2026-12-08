@@ -1108,25 +1108,80 @@
     (gen-stmts ctx at-end)
     (mark ctx end-l)))
 
-(defn- gen-evaluate [ctx {:keys [subject whens other]}]
+(defn- cond-name? [ctx e]
+  (and (= :ref (:t e)) (not (:refmod e)) (data/resolve-cond (:data ctx) e)))
+
+(defn- eval-subject
+  "An EVALUATE subject: :true, :false, {:cond c} or {:value e} (a bare name that is not a condition name)."
+  [ctx s]
+  (cond (keyword? s) s
+        (and (= :bare (:t s)) (not (cond-name? ctx (:e s)))) {:value (:e s)}
+        :else {:cond s}))
+
+(defn- as-range
+  "A WHEN object read as [NOT] value [THRU value]: it may have been parsed as a bare condition."
+  [ctx o]
+  (cond (:value o) o
+        (= :bare (:t o)) {:value (:e o)}
+        (and (= :not (:t o)) (= :bare (:t (:c o)))) {:value (:e (:c o)) :not true}
+        :else (fail ctx "EVALUATE: a WHEN object for a value subject needs a value, ANY, or a range")))
+
+(defn- as-condition
+  "A WHEN object read as a condition: a bare name in a range-shaped object is a condition name."
+  [ctx o]
+  (cond (:t o) o
+        (and (:value o) (not (:thru o)) (= :ref (:t (:value o))))
+        (cond->> {:t :cond-name :ref (:value o)} (:not o) (hash-map :t :not :c))
+        :else (fail ctx "EVALUATE: a WHEN object for TRUE or FALSE needs a condition")))
+
+(defn- when-pair
+  "The condition for one subject/object pair; :always or :never when it does not depend on data."
+  [ctx subj o]
+  (let [truth #(if (= % :true) :always :never)]
+    (cond
+      (= o :any) :always
+      (:local subj)
+      (let [{:keys [value thru not]} (as-range ctx o)
+            c (if thru
+                {:t :and :cs [{:t :rel :op :ge :l (:local subj) :r value}
+                              {:t :rel :op :le :l (:local subj) :r thru}]}
+                {:t :rel :op :eq :l (:local subj) :r value})]
+        (if not {:t :not :c c} c))
+      (:cond subj)
+      (case o
+        :true (:cond subj)
+        :false {:t :not :c (:cond subj)}
+        (fail ctx "EVALUATE: a WHEN object for a condition subject must be TRUE, FALSE or ANY"))
+      (keyword? o) (truth (if (= o subj) :true :false))
+      (= subj :true) (as-condition ctx o)
+      :else {:t :not :c (as-condition ctx o)})))
+
+(defn- gen-evaluate [ctx {:keys [subjects whens other]}]
   (let [end (Label.)
-        subj (when (not= subject :true)
-               (let [k (if (= :numeric (kind ctx subject)) :numeric :alnum)
-                     idx (new-local ctx :ref)]
-                 (if (= k :numeric) (emit-num ctx subject) (emit-str ctx subject :move))
-                 (var-insn ctx Opcodes/ASTORE idx)
-                 {:t :local :idx idx :kind k}))
-        obj->cond (fn [o]
-                    (cond
-                      (nil? subj) o
-                      (:thru o) {:t :and :cs [{:t :rel :op :ge :l subj :r (:value o)}
-                                              {:t :rel :op :le :l subj :r (:thru o)}]}
-                      :else {:t :rel :op :eq :l subj :r (:value o)}))]
+        subjs (vec (for [s subjects
+                         :let [s (eval-subject ctx s)]]
+                     (if-let [e (:value s)]
+                       (let [k (if (= :numeric (kind ctx e)) :numeric :alnum)
+                             idx (new-local ctx :ref)]
+                         (if (= k :numeric) (emit-num ctx e) (emit-str ctx e :move))
+                         (var-insn ctx Opcodes/ASTORE idx)
+                         {:local {:t :local :idx idx :kind k}})
+                       s)))
+        phrase (fn [objs]
+                 (when (not= (count objs) (count subjs))
+                   (fail ctx (str "EVALUATE has " (count subjs) " subject(s), a WHEN has " (count objs) " object(s)")))
+                 (let [cs (map #(when-pair ctx %1 %2) subjs objs)]
+                   (cond (some #{:never} cs) :never
+                         (every? #{:always} cs) :always
+                         :else {:t :and :cs (vec (remove #{:always} cs))})))]
     (doseq [{:keys [objs body]} whens]
-      (let [next-when (Label.)]
-        (gen-jump ctx {:t :or :cs (mapv obj->cond objs)} false next-when)
-        (gen-stmts ctx body)
-        (jump ctx Opcodes/GOTO end)
+      (let [next-when (Label.)
+            cs (remove #{:never} (map phrase objs))]
+        (when (seq cs)
+          (when-not (some #{:always} cs)
+            (gen-jump ctx {:t :or :cs (vec cs)} false next-when))
+          (gen-stmts ctx body)
+          (jump ctx Opcodes/GOTO end))
         (mark ctx next-when)))
     (when other (gen-stmts ctx other))
     (mark ctx end)))

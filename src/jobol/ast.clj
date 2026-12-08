@@ -60,18 +60,6 @@
                 c))]
       (walk c))))
 
-(defn- normalize-when-obj [subject obj]
-  (if (= subject :true)
-    (cond
-      (:t obj) obj
-      (and (= :ref (:t (:value obj))) (nil? (:thru obj))) {:t :cond-name :ref (:value obj)}
-      :else (throw (ex-info "EVALUATE TRUE: WHEN needs a condition" {:obj obj})))
-    (cond
-      (:value obj) obj
-      (= :cond-name (:t obj)) {:value (:ref obj)}
-      (= :bare (:t obj)) {:value (:e obj)}
-      :else (throw (ex-info "EVALUATE: WHEN with a condition needs EVALUATE TRUE" {:obj obj})))))
-
 (defn- from-or-clause
   "WRITE/REWRITE children: the FROM operand is an expression (:t), everything else a clause map."
   [x]
@@ -166,6 +154,7 @@
    :separate (constantly true)
    :sync (constantly {})
    :external (constantly {:external true})
+   :renames (fn ([a] {:renames a}) ([a b] {:renames a :thru b}))
    :justified (constantly {:justified true})
    :blank-zero (constantly {:blank-when-zero true})
    :usage (fn [k] (if (= k "INDEX") {:usage "COMP-5" :pic "S9(9)" :index true} {:usage k}))
@@ -259,17 +248,21 @@
          ([c then else] {:op :if :cond c :then then :else else}))
    :stmts (fn [& ss] (vec ss))
 
-   :evaluate (fn [subject & clauses]
-               {:op :evaluate
-                :subject subject
-                :whens (vec (for [c clauses :when (:objs c)]
-                              (update c :objs (fn [os] (mapv #(normalize-when-obj subject %) os)))))
-                :other (some :other clauses)})
-   :eval-subject identity
+   :evaluate (fn [& xs]
+               (let [[subjects clauses] (split-with #(contains? % :subject) xs)]
+                 {:op :evaluate
+                  :subjects (mapv :subject subjects)
+                  :whens (vec (filter :objs clauses))
+                  :other (some :other clauses)}))
+   :eval-subject (fn [s] {:subject s})
    :eval-true (constantly :true)
+   :eval-false (constantly :false)
+   :eval-any (constantly :any)
    :when (fn [& xs] {:objs (vec (butlast xs)) :body (last xs)})
-   :when-obj identity
-   :when-range (fn ([a] {:value a}) ([a b] {:value a :thru b}))
+   :when-objs (fn [& objs] (vec objs))
+   :when-range (fn [& xs]
+                 (let [[neg [a b]] (if (= "NOT" (first xs)) [true (rest xs)] [false xs])]
+                   (cond-> {:value a} b (assoc :thru b) neg (assoc :not true))))
    :when-other (fn [body] {:other body})
 
    :perform identity

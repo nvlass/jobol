@@ -76,13 +76,17 @@
     (:size n)))
 
 (defn- link
-  "Turns the flat level-numbered entry list into a vector of nodes with :parent/:children; node 0 is the root."
+  "Turns the flat level-numbered entry list into a vector of nodes with :parent/:children; node 0 is the root.
+  Level 66 entries are set aside with the record they follow, in :renames of node 0."
   [entries]
   (let [nodes (reduce
                (fn [{:keys [nodes stack]} e]
                  (case (long (:level e))
                    88 {:nodes (update-in nodes [(peek stack) :conds] (fnil conj []) e) :stack stack}
-                   66 (fail "Level 66 RENAMES is not supported yet" {:entry e})
+                   66 (do (when (< (count stack) 2)
+                            (fail (str "RENAMES " (:name e) " must follow a record") {:entry e}))
+                          {:nodes (update-in nodes [0 :renames] (fnil conj []) (assoc e :record (stack 1)))
+                           :stack stack})
                    (let [lvl (if (= 77 (:level e)) 1 (:level e))
                          stack (loop [s stack]
                                  (if (>= (:level (nodes (peek s))) lvl) (recur (pop s)) s))
@@ -155,10 +159,43 @@
                    (recur (assoc-in nodes [p :odo] id) p))))))))
    nodes nodes))
 
+(declare pick)
+
+(defn- subtree? [nodes root id]
+  (some #(= root %) (take-while some? (iterate #(:parent (nodes %)) id))))
+
+(defn- add-renames
+  "Level 66: an item of the record before it (an alias), or the bytes from one item through another
+  (a group). It takes no storage of its own and is not a child of the record."
+  [nodes]
+  (reduce
+   (fn [nodes {:keys [name renames thru record]}]
+     (let [named (for [n (rest nodes) :when (and (:name n) (not= 66 (:level n)) (subtree? nodes record (:id n)))]
+                   (assoc n :path (ancestors-of nodes (:id n))))
+           find (fn [r]
+                  (let [n (or (pick (filter #(= (:name r) (:name %)) named) r "data item")
+                              (fail (str "RENAMES " name ": " (:name r) " is not in the record") {:name name}))]
+                    (when (or (seq (:dims n)) (:occurs n))
+                      (fail (str "RENAMES " name ": " (:name r) " is in a table") {:name name}))
+                    n))
+           a (find renames)
+           id (count nodes)
+           base {:id id :name name :level 66 :parent record :dims []}]
+       (conj nodes
+             (if thru
+               (let [b (find thru)
+                     end (+ (:offset b) (:size b))]
+                 (when (<= end (:offset a))
+                   (fail (str "RENAMES " name ": " (:name thru) " ends before " (:name renames) " starts") {:name name}))
+                 (assoc base :kind :group :offset (:offset a) :size (- end (:offset a))))
+               (merge (dissoc a :children :conds :values :redefines :path :occurs :depending :odo :fd :linkage :external) base)))))
+   nodes
+   (:renames (nodes 0))))
+
 (defn analyze
   "Lays out WORKING-STORAGE. Returns {:nodes [...] :size n :by-name {...} :conds {...}}."
   [entries]
-  (let [nodes (-> (link entries) (layout 0 0) (add-dims 0 []) mark-odo)
+  (let [nodes (-> (link entries) (layout 0 0) (add-dims 0 []) mark-odo add-renames)
         named (filter :name (rest nodes))]
     {:nodes nodes
      :size (:size (nodes 0) 0)
