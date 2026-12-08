@@ -1058,6 +1058,53 @@
                            "    ADD 1 TO R2 DISPLAY F2"
                            "    MOVE \"XY999\" TO R12 DISPLAY REC.")))))
 
+(defn- special-program [config data & proc]
+  (let [indent #(str "       " %)]
+    (str/join "\n" (concat (map indent ["IDENTIFICATION DIVISION." "PROGRAM-ID. T." "ENVIRONMENT DIVISION."
+                                        "CONFIGURATION SECTION."])
+                           (map indent config)
+                           (map indent ["DATA DIVISION." "WORKING-STORAGE SECTION."])
+                           (map indent data)
+                           [(indent "PROCEDURE DIVISION.")]
+                           (map indent proc)))))
+
+(deftest special-names
+  (testing "DECIMAL-POINT IS COMMA and CURRENCY SIGN: literals, editing and de-editing"
+    (is (= " W1.234,50\n1234,50\n3086,25\n"
+           (run-src (special-program ["SPECIAL-NAMES."
+                                      "    CURRENCY SIGN IS \"W\""
+                                      "    DECIMAL-POINT IS COMMA."]
+                                     ["01 E PIC WWW.WW9,99." "01 N PIC 9(4)V99 VALUE 1234,5." "01 B PIC 9(4)V99."]
+                                     "    MOVE N TO E DISPLAY E"
+                                     "    MOVE E TO B DISPLAY B"
+                                     "    COMPUTE B = N * 2,5 DISPLAY B.")))))
+  (testing "CLASS, ALPHABET with PROGRAM COLLATING SEQUENCE, SYMBOLIC CHARACTERS, switches and SET switch"
+    (let [src (special-program ["OBJECT-COMPUTER. X"
+                                "    PROGRAM COLLATING SEQUENCE IS REV."
+                                "SPECIAL-NAMES."
+                                "    JOBOL-TEST-SW IS SW1 ON STATUS IS SW1-ON"
+                                "        OFF STATUS IS SW1-OFF"
+                                "    JOBOL-TEST-SW2 IS SW2 ON STATUS IS SW2-ON"
+                                "    CLASS HEX IS \"0\" THRU \"9\" \"A\" THRU \"F\""
+                                "    CLASS ORD-A IS 66"
+                                "    ALPHABET REV IS \"Z\" THROUGH \"A\""
+                                "    SYMBOLIC CHARACTERS STAR IS 43."]
+                               ["01 H PIC X(4) VALUE \"1F0A\"." "01 G PIC X(2) VALUE \"AG\"." "01 C PIC X(3)."]
+                               "    IF H IS HEX AND G IS NOT HEX DISPLAY \"hex\" END-IF"
+                               "    IF G(1:1) IS ORD-A DISPLAY \"ord\" END-IF"
+                               "    IF \"B\" < \"A\" DISPLAY \"rev\" END-IF"
+                               "    MOVE LOW-VALUE TO C DISPLAY C"
+                               "    MOVE STAR TO C DISPLAY C"
+                               "    IF SW1-ON DISPLAY \"on\" END-IF"
+                               "    IF SW1-OFF DISPLAY \"off\" END-IF"
+                               "    SET SW2 TO ON"
+                               "    IF SW2-ON DISPLAY \"set\" END-IF.")
+          compiled (c/compile-source src)]
+      (is (= "hex\nord\nrev\nZZZ\n***\noff\nset\n" (run-capturing compiled "")))
+      (try (System/setProperty "JOBOL-TEST-SW" "ON")
+           (is (str/ends-with? (run-capturing compiled "") "***\non\nset\n"))
+           (finally (System/clearProperty "JOBOL-TEST-SW"))))))
+
 (deftest next-sentence
   (is (= "NEXT\nELSE\n"
          (run-src (free-program ["01 A PIC 9 VALUE 1."]

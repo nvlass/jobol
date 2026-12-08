@@ -310,8 +310,56 @@ public final class Rt {
         setStr(m, off, len, strToNum(e).signum() == 0 ? "" : e);
     }
 
+    // A mask may start with a locale header: \u0001, the decimal point ('.' or ','), the currency
+    // sign, \u0002. The mask itself always uses '.' and '$'.
     public static String edit(BigDecimal v, String mask) {
-        return new Editor(v, mask).run();
+        if (mask.isEmpty() || mask.charAt(0) != '\u0001') return new Editor(v, mask).run();
+        int end = mask.indexOf('\u0002');
+        boolean comma = mask.charAt(1) == ',';
+        String currency = mask.substring(2, end);
+        String out = new Editor(v, mask.substring(end + 1)).run();
+        StringBuilder sb = new StringBuilder(out.length());
+        for (int i = 0; i < out.length(); i++) {
+            char c = out.charAt(i);
+            if (comma && c == '.') sb.append(',');
+            else if (comma && c == ',') sb.append('.');
+            else if (c == '$') sb.append(currency);
+            else sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    // DECIMAL-POINT IS COMMA: an edited value read back as a number.
+    public static String swapPoint(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            sb.append(c == '.' ? ',' : c == ',' ? '.' : c);
+        }
+        return sb.toString();
+    }
+
+    // CLASS name: every character of s is one of chars.
+    public static boolean inClass(String s, String chars) {
+        for (int i = 0; i < s.length(); i++) if (chars.indexOf(s.charAt(i)) < 0) return false;
+        return true;
+    }
+
+    // A SPECIAL-NAMES switch (SWITCH-1 ON STATUS IS ...): on when SET to ON, or else when the system
+    // property or the environment variable of that name (with _ for -) is ON, YES, TRUE or 1.
+    private static final java.util.Map<String, Boolean> SWITCHES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // SET switch TO ON | OFF: holds for the rest of the run, over the property or environment.
+    public static void setSwitch(String name, boolean on) {
+        SWITCHES.put(name, on);
+    }
+
+    public static boolean switchOn(String name) {
+        Boolean set = SWITCHES.get(name);
+        if (set != null) return set;
+        String v = System.getProperty(name);
+        if (v == null) v = System.getenv(name.replace('-', '_'));
+        return v != null && (v.equalsIgnoreCase("ON") || v.equalsIgnoreCase("YES") || v.equalsIgnoreCase("TRUE") || v.equals("1"));
     }
 
     private static final class Editor {
@@ -452,6 +500,26 @@ public final class Rt {
         return 0;
     }
 
+    // weights: a PROGRAM COLLATING SEQUENCE, the weight of character c at index c.
+    public static int cmpStrColl(String a, String b, String weights) {
+        int n = Math.max(a.length(), b.length());
+        for (int i = 0; i < n; i++) {
+            char x = weights.charAt(i < a.length() ? a.charAt(i) & 0xff : ' ');
+            char y = weights.charAt(i < b.length() ? b.charAt(i) & 0xff : ' ');
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
+    public static int cmpFigColl(String a, String pattern, String weights) {
+        int n = pattern.length();
+        for (int i = 0; i < a.length(); i++) {
+            char x = weights.charAt(a.charAt(i) & 0xff), y = weights.charAt(pattern.charAt(i % n) & 0xff);
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
     public static int cmpFig(String a, String pattern) {
         int n = pattern.length();
         for (int i = 0; i < a.length(); i++) {
@@ -476,6 +544,22 @@ public final class Rt {
             if (!ok) return false;
         }
         return last >= first;
+    }
+
+    public static boolean isAlphabeticUpper(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!(c == ' ' || (c >= 'A' && c <= 'Z'))) return false;
+        }
+        return true;
+    }
+
+    public static boolean isAlphabeticLower(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!(c == ' ' || (c >= 'a' && c <= 'z'))) return false;
+        }
+        return true;
     }
 
     public static boolean isAlphabetic(String s) {

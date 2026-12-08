@@ -77,12 +77,23 @@
          (when (seq expected)
            (str "\nExpected " (str/join ", " shown) (when (< (count shown) (count expected)) ", ..."))))))
 
+(def ^:private comma-literal
+  #"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\bPIC(?:TURE)?\s+(?:IS\s+)?\S+|(?<![A-Z0-9-])([+-]?[0-9]*),([0-9]+)(?![A-Z0-9-])")
+
+(defn- decimal-comma-literals
+  "With DECIMAL-POINT IS COMMA, 1,5 is a number: it becomes 1.5 (same length, so positions hold).
+  Literals and PICTURE strings are left alone."
+  [text]
+  (if (re-find #"DECIMAL-POINT\s+(?:IS\s+)?COMMA" text)
+    (str/replace text comma-literal (fn [[m int-part frac]] (if frac (str int-part "." frac) m)))
+    text))
+
 (defn parse
   "Parses COBOL source into {:tree .. :text .. :origins .. :warnings ..}. opts as for preprocess-source."
   ([src] (parse src {}))
   ([src opts]
    (let [{:keys [text origins warnings]} (preprocess-source src opts)
-         tree (insta/parse @parser text)]
+         tree (insta/parse @parser (decimal-comma-literals text))]
      (when (insta/failure? tree)
        (let [origin (get origins (dec (:line tree)))]
          (throw (ex-info (failure-message tree)

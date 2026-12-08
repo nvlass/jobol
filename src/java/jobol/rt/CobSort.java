@@ -19,14 +19,23 @@ public final class CobSort {
     }
 
     // keys: {offset, length, descending (0/1), numeric (0/1), scale, signed (0/1)} * n, major key first.
-    private static Comparator<byte[]> order(int[] keys) {
+    // weights: a COLLATING SEQUENCE for alphanumeric keys (the weight of byte b at index b), or null.
+    private static Comparator<byte[]> order(int[] keys, String weights) {
         Comparator<byte[]> c = (a, b) -> 0;
         for (int i = 0; i < keys.length; i += 6) {
             final int off = keys[i], len = keys[i + 1], scale = keys[i + 4];
             final boolean desc = keys[i + 2] == 1, numeric = keys[i + 3] == 1, signed = keys[i + 5] == 1;
             Comparator<byte[]> k = numeric
                 ? Comparator.comparing((byte[] r) -> Rt.getNum(r, off, len, scale, signed))
-                : (a, b) -> Arrays.compareUnsigned(a, off, off + len, b, off, off + len);
+                : weights == null
+                    ? (a, b) -> Arrays.compareUnsigned(a, off, off + len, b, off, off + len)
+                    : (a, b) -> {
+                        for (int j = off; j < off + len; j++) {
+                            char x = weights.charAt(a[j] & 0xff), y = weights.charAt(b[j] & 0xff);
+                            if (x != y) return x < y ? -1 : 1;
+                        }
+                        return 0;
+                    };
             c = c.thenComparing(desc ? k.reversed() : k);
         }
         return c;
@@ -41,8 +50,8 @@ public final class CobSort {
         records.add(Arrays.copyOfRange(m, off, off + recordSize));
     }
 
-    public void sort(int[] keys) {
-        records.sort(order(keys));
+    public void sort(int[] keys, String weights) {
+        records.sort(order(keys, weights));
         next = 0;
     }
 

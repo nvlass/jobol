@@ -84,6 +84,29 @@
    :id-division (fn [pid] {:program-id pid})
    :program-id (fn [x] (if (map? x) (:v x) x))
    :env-division (fn [& xs] (apply merge {} xs))
+   :config-section (fn [& xs] (apply merge {} xs))
+   :object-computer (fn [text]
+                      (when-let [[_ a] (re-find #"COLLATING\s+SEQUENCE\s+(?:IS\s+)?([A-Z0-9][A-Z0-9-]*)" text)]
+                        {:program-collating a}))
+   :config-body identity
+   :special-names (fn [& clauses]
+                    {:special-names (apply merge-with (fn [a b] (if (map? a) (merge a b) b)) {} clauses)})
+   :currency (fn ([sign] {:currency (:v sign)}) ([sign sym] {:currency (:v sign) :currency-symbol (:v sym)}))
+   :decimal-comma (constantly {:decimal-comma true})
+   :class-def (fn [nm & items] {:classes {nm (vec items)}})
+   :class-item (fn ([a] [a a]) ([a b] [a b]))
+   :alphabet-def (fn [nm & items] {:alphabets {nm (if (string? (first items)) (first items) (vec items))}})
+   :alphabet-name identity
+   :alphabet-item (fn [a & xs] (cond-> {:lits (into [a] (keep :also xs))} (some :thru xs) (assoc :thru (some :thru xs))))
+   :alphabet-thru (fn [a] {:thru a})
+   :alphabet-also (fn [a] {:also a})
+   :symbolic (fn [& groups] {:symbolics (apply merge (filter map? groups))})
+   :symbolic-group (fn [& xs] (let [[names ords] (split-with string? xs)] (zipmap names ords)))
+   :mnemonic (fn [system & xs]
+               (let [[mnemonic statuses] (if (string? (first xs)) [(first xs) (rest xs)] [nil xs])]
+                 {:mnemonics (if mnemonic {mnemonic system} {})
+                  :switches (into {} (for [[on c] statuses] [c {:switch system :on on}]))}))
+   :switch-status (fn [s c] [(= s "ON") c])
    :io-section (fn [& selects] {:files (vec selects)})
    :select (fn [& xs]
              (let [[opt xs] (if (= :optional (first xs)) [true (rest xs)] [false xs])]
@@ -206,6 +229,8 @@
    :move-corr (fn [src & dsts] {:op :move-corr :src src :dsts (vec dsts)})
    :initialize (fn [& refs] {:op :initialize :refs (vec refs)})
    :set-true (fn [& refs] {:op :set-true :refs (vec refs)})
+   :set-switch (fn [& settings] {:op :set-switch :settings (vec settings)})
+   :switch-setting (fn [& xs] {:names (vec (butlast xs)) :on (= "ON" (last xs))})
    :set-to (fn [& xs] {:op :move :src (last xs) :dsts (vec (butlast xs))})
    :set-by (fn [& xs]
              (let [[refs [dir n]] (split-with map? xs)]
@@ -307,6 +332,7 @@
    :sort (fn [f & xs] (apply merge-with into {:op :sort :file f :keys []} xs))
    :merge (fn [f & xs] (apply merge-with into {:op :merge :file f :keys []} xs))
    :sort-key (fn [dir & refs] {:keys (mapv (fn [r] {:descending (= dir "DESCENDING") :ref r}) refs)})
+   :collating (fn [a] {:collating a})
    :using (fn [& fs] {:using (vec fs)})
    :giving (fn [& fs] {:giving (vec fs)})
    :input-procedure (fn [& ps] {:input-procedure (vec ps)})
@@ -376,7 +402,9 @@
    :relation (fn [l op r] {:t :rel :op op :l l :r r})
    :eq (constantly :eq) :ne (constantly :ne) :gt (constantly :gt)
    :lt (constantly :lt) :ge (constantly :ge) :le (constantly :le)
-   :class-cond (fn [r & xs] {:t :class :ref r :negated (boolean (some #{"NOT"} xs)) :class (keyword (str/lower-case (last xs)))})
+   :class-cond (fn [r & xs] {:t :class :ref r :negated (boolean (some #{"NOT"} xs))
+                             :class (let [c (last xs)] (if (map? c) c (keyword (str/lower-case c))))})
+   :class-name (fn [w] {:user w})
    :bare (fn [e] {:t :bare :e e})
    :abbrev (fn [op e] {:t :abbrev :op op :e e})
 

@@ -17,8 +17,29 @@ comment-entry = #'(?s)(?:(?!\b(?:AUTHOR|INSTALLATION|DATE-WRITTEN|DATE-COMPILED|
 
 (* ---------- ENVIRONMENT ---------- *)
 
-env-division = <'ENVIRONMENT' 'DIVISION' '.'> <config-section>? io-section?
-config-section = 'CONFIGURATION' 'SECTION' '.' skipped-body
+env-division = <'ENVIRONMENT' 'DIVISION' '.'> config-section? io-section?
+config-section = <'CONFIGURATION' 'SECTION' '.'> (<source-computer> | object-computer | special-names)*
+source-computer = 'SOURCE-COMPUTER' '.' config-body
+object-computer = <'OBJECT-COMPUTER' '.'> config-body
+config-body = #'(?s)(?:(?!\b(?:SOURCE-COMPUTER|OBJECT-COMPUTER|SPECIAL-NAMES|REPOSITORY|INPUT-OUTPUT\s+SECTION|I-O-CONTROL|(?:DATA|PROCEDURE)\s+DIVISION)\b).)*'
+special-names = <'SPECIAL-NAMES' '.'> (special-clause <'.'>?)*
+<special-clause> = currency | decimal-comma | class-def | alphabet-def | symbolic | <crt-status> | <cursor-is> | mnemonic
+currency = <'CURRENCY' 'SIGN'? 'IS'?> string-lit (<'WITH'? 'PICTURE' 'SYMBOL'> string-lit)?
+decimal-comma = <'DECIMAL-POINT' 'IS'? 'COMMA'>
+class-def = <'CLASS'> WORD <('FOR' 'ALPHANUMERIC')? 'IS'?> class-item+
+class-item = (string-lit | integer) (<'THRU' | 'THROUGH'> (string-lit | integer))?
+alphabet-def = <'ALPHABET'> WORD <('FOR' 'ALPHANUMERIC')? 'IS'?> (alphabet-name | alphabet-item+)
+alphabet-name = #'(?:STANDARD-1|STANDARD-2|NATIVE|EBCDIC|ASCII)(?![A-Z0-9-])'
+alphabet-item = alphabet-lit (alphabet-thru | alphabet-also+)?
+alphabet-thru = <'THRU' | 'THROUGH'> alphabet-lit
+alphabet-also = <'ALSO'> alphabet-lit
+<alphabet-lit> = string-lit | integer | figurative
+symbolic = <'SYMBOLIC' 'CHARACTERS'? ('FOR' 'ALPHANUMERIC')?> symbolic-group+ (<'IN'> WORD)?
+symbolic-group = WORD+ <'IS' | 'ARE'> integer+
+crt-status = #'CRT(?![A-Z0-9-])' 'STATUS' 'IS'? WORD
+cursor-is = #'CURSOR(?![A-Z0-9-])' 'IS'? WORD
+mnemonic = WORD (<'IS'> WORD switch-status* | switch-status+)
+switch-status = ('ON' | 'OFF') <'STATUS'? 'IS'?> WORD
 io-section = <'INPUT-OUTPUT' 'SECTION' '.'> (<'FILE-CONTROL' '.'> select*)? <io-control>?
 io-control = 'I-O-CONTROL' '.' skipped-body
 skipped-body = #'(?s)(?:(?!\b(?:INPUT-OUTPUT\s+SECTION|I-O-CONTROL|(?:DATA|PROCEDURE)\s+DIVISION)\b).)*'
@@ -69,7 +90,7 @@ level = #'[0-9]{1,2}(?![0-9A-Z-])'
 <data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | renames
 
 picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
-pic-string = #'(?:[ABSXVPZ$*+\-,/0-9]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
+pic-string = #'(?:[A-Z$*+\-,/0-9<>@#%&!?^~`|_]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
 value = <('VALUE' | 'VALUES') ('IS' | 'ARE')?> value-item+
 value-item = literal (<'THRU' | 'THROUGH'> literal)?
 occurs = <'OCCURS'> integer occurs-to? <'TIMES'?> depending? occurs-key* indexed-by?
@@ -104,7 +125,7 @@ paragraph = WORD <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
-<statement> = display | display-screen | accept | accept-screen | move | move-corr | initialize | set-true | set-to | set-by
+<statement> = display | display-screen | accept | accept-screen | move | move-corr | initialize | set-true | set-to | set-switch | set-by
             | search | search-all
             | add-to | add-giving | add-corr | sub-from | sub-giving | sub-corr | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
@@ -150,6 +171,8 @@ corr = 'CORRESPONDING' | 'CORR'
 initialize = <'INITIALIZE'> ref+
 set-true = <'SET'> ref+ <'TO' 'TRUE'>
 set-to = <'SET'> ref+ <'TO'> operand
+set-switch = <'SET'> switch-setting+
+switch-setting = WORD+ <'TO'> ('ON' | 'OFF')
 set-by = <'SET'> ref+ ('UP' | 'DOWN') <'BY'> operand
 
 search = <'SEARCH'> ref search-varying? at-end? search-when+ (<'END-SEARCH'> | when-end)
@@ -209,8 +232,9 @@ start-key = <'KEY' 'IS'?> rel-op ref
 advancing = ('BEFORE' | 'AFTER') <'ADVANCING'?> (operand <('LINE' | 'LINES')?> | page)
 page = <'PAGE'>
 
-sort = <'SORT'> WORD sort-key+ <dup-order>? (input-procedure | using) (output-procedure | giving)
-merge = <'MERGE'> WORD sort-key+ <dup-order>? using (output-procedure | giving)
+sort = <'SORT'> WORD sort-key+ <dup-order>? collating? (input-procedure | using) (output-procedure | giving)
+merge = <'MERGE'> WORD sort-key+ collating? using (output-procedure | giving)
+collating = <'COLLATING'? 'SEQUENCE' 'IS'?> WORD
 sort-key = <'ON'?> ('ASCENDING' | 'DESCENDING') <'KEY'? 'IS'?> ref+
 dup-order = 'WITH'? 'DUPLICATES' 'IN'? 'ORDER'?
 using = <'USING'> WORD+
@@ -317,7 +341,8 @@ gt = <'>' | 'GREATER' 'THAN'?>
 lt = <'<' | 'LESS' 'THAN'?>
 ge = <'>=' | 'GREATER' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '<' | 'NOT' 'LESS' 'THAN'?>
 le = <'<=' | 'LESS' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '>' | 'NOT' 'GREATER' 'THAN'?>
-class-cond = ref <'IS'?> 'NOT'? ('NUMERIC' | 'ALPHABETIC')
+class-cond = ref <'IS'?> 'NOT'? ('NUMERIC' | 'ALPHABETIC' | 'ALPHABETIC-UPPER' | 'ALPHABETIC-LOWER' | class-name)
+class-name = WORD
 
 (* ---------- Arithmetic ---------- *)
 

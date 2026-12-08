@@ -193,9 +193,11 @@
    (:renames (nodes 0))))
 
 (defn analyze
-  "Lays out WORKING-STORAGE. Returns {:nodes [...] :size n :by-name {...} :conds {...}}."
-  [entries]
-  (let [nodes (-> (link entries) (layout 0 0) (add-dims 0 []) mark-odo add-renames)
+  "Lays out WORKING-STORAGE. Returns {:nodes [...] :size n :by-name {...} :conds {...}}.
+  edit-header goes before each numeric-edited mask the runtime sees (DECIMAL-POINT IS COMMA, CURRENCY)."
+  [entries & [{:keys [edit-header]}]]
+  (let [nodes (cond->> (-> (link entries) (layout 0 0) (add-dims 0 []) mark-odo add-renames)
+                edit-header (mapv #(if (:mask %) (assoc % :rmask (str edit-header (:mask %))) %)))
         named (filter :name (rest nodes))]
     {:nodes nodes
      :size (:size (nodes 0) 0)
@@ -234,23 +236,80 @@
 
 (def ^:private fig-chars {:zero "0" :space " " :high "\u00ff" :low "\u0000" :quote "\""})
 
+(def ^:dynamic *high-low*
+  "{:high c :low c} under a PROGRAM COLLATING SEQUENCE: the characters it orders last and first."
+  nil)
+
 (defn fig-pattern
   "What a figurative constant repeats: one character, or the literal of ALL \"literal\"."
   ^String [fig]
-  (if (= :all (:v fig)) (:lit fig) (fig-chars (:v fig))))
+  (case (:v fig)
+    :all (:lit fig)
+    :symbolic (str (:char fig))
+    (or (get *high-low* (:v fig)) (fig-chars (:v fig)))))
+
+(defn- literal-chars
+  "The characters a SPECIAL-NAMES literal stands for: an integer is an ordinal (1 is the first character)."
+  [lit]
+  (cond (integer? lit) [(char (dec lit))]
+        (= :fig (:t lit)) [(first (fig-pattern lit))]
+        :else (seq (:v lit))))
+
+(defn- char-range [a b]
+  (map char (if (<= (int a) (int b)) (range (int a) (inc (int b))) (range (int b) (inc (int a))))))
+
+(defn class-chars
+  "The characters of a CLASS definition, as a sorted string."
+  [items]
+  (apply str (sort (distinct (mapcat (fn [[a b]]
+                                       (if (= a b)
+                                         (literal-chars a)
+                                         (char-range (first (literal-chars a)) (first (literal-chars b)))))
+                                     items)))))
+
+(defn alphabet-weights
+  "A 256-character string whose char at c is the weight of character c, or nil for the native order.
+  Characters an ALPHABET does not name follow the named ones, in native order."
+  [spec]
+  (cond
+    (#{"STANDARD-1" "STANDARD-2" "NATIVE" "ASCII"} spec) nil
+    (= "EBCDIC" spec) (let [cs (java.nio.charset.Charset/forName "Cp037")]
+                        (apply str (for [c (range 256)]
+                                     (char (bit-and 0xff (aget (.getBytes (str (char c)) cs) 0))))))
+    :else (let [w (int-array 256 -1)
+                next-w (reduce (fn [n {:keys [lits thru]}]
+                                 (let [set-all! (fn [cs wt] (doseq [c cs :when (neg? (aget w (int c)))] (aset w (int c) (int wt))))]
+                                   (cond
+                                     thru (reduce (fn [n c] (set-all! [c] n) (inc n)) n
+                                                  (let [a (first (literal-chars (first lits))) b (first (literal-chars thru))]
+                                                    (if (<= (int a) (int b)) (char-range a b) (reverse (char-range b a)))))
+                                     (> (count lits) 1) (do (set-all! (mapcat literal-chars lits) n) (inc n))
+                                     :else (reduce (fn [n c] (set-all! [c] n) (inc n)) n (literal-chars (first lits))))))
+                               0 spec)]
+            (reduce (fn [n c] (if (neg? (aget w c)) (do (aset w c (int n)) (inc n)) n)) next-w (range 256))
+            (apply str (map char w)))))
+
+(defn high-low
+  "LOW-VALUE and HIGH-VALUE under a collating sequence: the first characters with the lowest and highest weight."
+  [^String weights]
+  (when weights
+    (let [ws (map int weights)
+          lo (apply min ws) hi (apply max ws)]
+      {:low (str (char (.indexOf weights (int lo))))
+       :high (str (char (.indexOf weights (int hi))))})))
 
 (defn- write-literal! [^bytes bs n off lit]
   (let [size (int (num-len n))]
     (case (:t lit)
       :fig (cond
              (and (= :zero (:v lit)) (= :edited (:kind n)))
-             (Rt/setEdited bs off size BigDecimal/ZERO ^String (:mask n))
+             (Rt/setEdited bs off size BigDecimal/ZERO ^String (:rmask n (:mask n)))
              (and (= :zero (:v lit)) (= :numeric (:kind n)))
              (Rt/setNum bs off size BigDecimal/ZERO (int (:scale n)) (boolean (:signed n)) false)
              :else (Rt/fill bs off size (fig-pattern lit)))
       :num (case (:kind n)
              :numeric (Rt/setNum bs off size (BigDecimal. ^String (:v lit)) (int (:scale n)) (boolean (:signed n)) false)
-             :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:mask n))
+             :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:rmask n (:mask n)))
              (Rt/setStr bs off size ^String (:v lit)))
       :str (if (= :numeric (:kind n))
              (fail (str "Alphanumeric VALUE for numeric item " (:name n)) {:name (:name n)})
