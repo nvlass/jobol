@@ -108,10 +108,11 @@
 
 (defn- push-base
   "Pushes (byte[] mem, int offset) for node n. LINKAGE items live wherever the caller's argument is:
-  each LINKAGE 01 has a static (L$id, LO$id) pointer pair, aimed at the program's own WS when not called."
+  each LINKAGE 01 has a static (L$id, LO$id) pointer pair, aimed at the program's own WS when not called.
+  An EXTERNAL 01 has one too, aimed at the run's shared storage for that name."
   [ctx n]
   (let [root (level-01 ctx n)]
-    (if (:linkage root)
+    (if (or (:linkage root) (:external root))
       (let [m (mv ctx)]
         (.visitFieldInsn m Opcodes/GETSTATIC (:cls ctx) (str "L$" (:id root)) "[B")
         (.visitFieldInsn m Opcodes/GETSTATIC (:cls ctx) (str "LO$" (:id root)) "I")
@@ -526,7 +527,7 @@
             (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "external" (str "(" STR ")" STR) false))
       :else (fail ctx (str "SELECT " (:name file) " has no ASSIGN")))))
 
-(declare gen-stmts)
+(declare gen-stmts gen-store-int)
 
 (defn- invoke-file [ctx method desc]
   (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE method desc false))
@@ -580,6 +581,20 @@
     (or (first (keep-indexed #(when (= id %2) %1) (:key-ids file)))
         (fail ctx (str (:name ref) " is not a key of " (:name file))))))
 
+(defn- start-key
+  "[key index, length] for START KEY: the key itself, or an item that begins where a key begins
+  and is no longer than it (a partial key). The first key, with RECORD KEY, wins."
+  [ctx file ref]
+  (let [{:keys [nodes]} (:data ctx)
+        n (data/resolve-data (:data ctx) ref)
+        hit (first (keep-indexed (fn [i id]
+                                   (let [k (nodes id)]
+                                     (when (and (= (:offset n) (:offset k)) (<= (:size n) (:size k))) i)))
+                                 (:key-ids file)))]
+    (if hit
+      [hit (:size n)]
+      (fail ctx (str (:name ref) " does not start where a key of " (:name file) " starts")))))
+
 (defn- record-file
   "The file whose FD declares this record."
   [ctx record verb]
@@ -616,15 +631,28 @@
                             {:class 1 :handler at-end :not-handler not-at-end}
                             (key-phrases s))
                           {:on-success #(do (when-not by-key (store-relative-key ctx file))
+                                            (when-let [dep (get-in file [:varying :depending])]
+                                              (gen-store-int ctx dep (fn [] (push-file ctx file)
+                                                                       (invoke-file ctx "lastLength" "()I"))))
                                             (when into
                                               (gen-move ctx {:t :ref :node (:first-record area) :name (:name file) :quals []}
                                                         into)))}))))
+
+(defn- emit-record
+  "Pushes (mem, offset, length) of a record to write: its length is the RECORD VARYING DEPENDING ON
+  item's value when the file has one."
+  [ctx file record]
+  (emit-loc ctx record)
+  (when-let [dep (get-in file [:varying :depending])]
+    (insn ctx Opcodes/POP)
+    (emit-num ctx dep)
+    (rt ctx "toInt" (str "(" BD ")I"))))
 
 (defn- gen-write [ctx {:keys [record from advancing lines] :as s}]
   (let [file (record-file ctx record "WRITE")]
     (when from (gen-move ctx from record))
     (push-file ctx file)
-    (emit-loc ctx record)
+    (emit-record ctx file record)
     (push-int ctx ({nil 0 :before 1 :after 2} advancing))
     (cond (nil? advancing) (push-int ctx 0)
           (= :page lines) (push-int ctx -1)
@@ -642,10 +670,9 @@
       (fail ctx (str "REWRITE of LINE SEQUENTIAL file " (:name file) " is not supported")))
     (when from (gen-move ctx from record))
     (push-file ctx file)
-    (push-mem ctx)
-    (push-int ctx (:offset (:area file)))
+    (emit-record ctx file record)
     (push-relative-key ctx file)
-    (invoke-file ctx "rewrite" "([BII)I")
+    (invoke-file ctx "rewrite" "([BIII)I")
     (gen-io-result ctx file "REWRITE" (key-phrases s))))
 
 (defn- gen-delete [ctx s]
@@ -670,9 +697,11 @@
     (push-mem ctx)
     (push-int ctx (:offset (:area file)))
     (push-int ctx op)
-    (push-int ctx (if (and key (= org :indexed)) (key-index ctx file key) 0))
+    (let [[idx len] (if (and key (= org :indexed)) (start-key ctx file key) [0 Integer/MAX_VALUE])]
+      (push-int ctx idx)
+      (push-int ctx len))
     (push-relative-key ctx file)
-    (invoke-file ctx "start" "([BIIII)I")
+    (invoke-file ctx "start" "([BIIIII)I")
     (gen-io-result ctx file "START" (key-phrases s))))
 
 ;; ---------------------------------------------------------------- SORT / MERGE
@@ -1532,6 +1561,7 @@
                           (map #(key-spec d area % nm)
                                (cons {:ref (:record-key sel)} (:alternate-keys sel))))]
                [nm {:field (str "F$" i) :name nm :sel sel :area area :status (:status sel)
+                    :varying (get-in ast [:varying nm])
                     :key-ids (mapv :id keys) :key-specs (vec (mapcat :spec keys))}])))
           selects)))
 
@@ -1564,7 +1594,7 @@
                           entries
                           (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}])))
         cls (class-name (:program-id ast))
-        linkage (filter :linkage (rest (:nodes d)))
+        linkage (filter #(or (:linkage %) (and (:external %) (= 0 (:parent %)))) (rest (:nodes d)))
         using (vec (for [nm (:using (:procedure ast))
                          :let [n (data/resolve-data d {:t :ref :name nm :quals []})]]
                      (if (and (:linkage n) (= 0 (:parent n)))
@@ -1602,6 +1632,10 @@
         (push-int ctx (:size (:area f)))
         (push-int-array ctx (:key-specs f))
         (.visitMethodInsn m Opcodes/INVOKESPECIAL FILE "<init>" (str "(" STR "IIZI[I)V") false)
+        (when-let [v (:varying f)]
+          (insn ctx Opcodes/DUP)
+          (push-int ctx (:min v 0))
+          (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "varying" "(I)V" false))
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field f) (str "L" FILE ";")))
       (doseq [sf (vals sorts)]
         (.visitTypeInsn m Opcodes/NEW SORT)
@@ -1629,9 +1663,13 @@
           ctx {:mv m :cls cls}]
       (.visitCode m)
       (doseq [n linkage]
-        (push-mem ctx)
+        (if (:external n)
+          (do (ldc ctx (:name n))
+              (push-int ctx (:size n))
+              (rt ctx "external" (str "(" STR "I)[B")))
+          (push-mem ctx))
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "L$" (:id n)) "[B")
-        (push-int ctx (:offset n))
+        (push-int ctx (if (:external n) 0 (:offset n)))
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "LO$" (:id n)) "I"))
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)

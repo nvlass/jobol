@@ -290,6 +290,53 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"REPLACE needs at least one"
                           (c/compile-source (program [] "    REPLACE ."))))))
 
+(defn- keyed-program
+  "Free-format program with file F, whose FD has the given clauses and record lines."
+  [path select fd-clauses records data & proc]
+  (str/join "\n" (concat [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T."
+                          "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION." "FILE-CONTROL."
+                          (str "    SELECT F ASSIGN TO \"" path "\" " select ".")
+                          "DATA DIVISION." "FILE SECTION." (str "FD F " fd-clauses ".")]
+                         records ["WORKING-STORAGE SECTION."] data ["PROCEDURE DIVISION."] proc)))
+
+(deftest record-is-varying
+  (testing "DEPENDING ON sets the length written and receives the length read; a length out of range is status 44"
+    (let [path (temp-path ".dat")]
+      (is (= "44\n3 ABC|5 DEFGH|\n"
+             (run-src (keyed-program path "FILE STATUS IS FS"
+                                     "RECORD IS VARYING IN SIZE FROM 2 TO 5 CHARACTERS DEPENDING ON LEN"
+                                     ["01 R PIC X(5)."] ["01 FS PIC XX." "01 LEN PIC 9."]
+                                     "    OPEN OUTPUT F"
+                                     "    MOVE \"ABCXX\" TO R MOVE 3 TO LEN WRITE R"
+                                     "    MOVE 1 TO LEN WRITE R DISPLAY FS"
+                                     "    MOVE \"DEFGH\" TO R MOVE 5 TO LEN WRITE R CLOSE F"
+                                     "    OPEN INPUT F MOVE 0 TO LEN"
+                                     "    READ F DISPLAY LEN \" \" R(1:LEN) \"|\" WITH NO ADVANCING"
+                                     "    READ F DISPLAY LEN \" \" R(1:LEN) \"|\" CLOSE F."))))))
+  (testing "without DEPENDING ON, each record is as long as the record description written"
+    (let [path (temp-path ".dat")]
+      (is (= "00 00\n"
+             (run-src (keyed-program path "ORGANIZATION RELATIVE FILE STATUS IS FS"
+                                     "RECORD VARYING 2 TO 5"
+                                     ["01 R PIC X(5)." "01 R-SHORT PIC XX."] ["01 FS PIC XX."]
+                                     "    OPEN OUTPUT F WRITE R-SHORT FROM \"AB\" DISPLAY FS \" \" WITH NO ADVANCING"
+                                     "    WRITE R FROM \"CDEFG\" DISPLAY FS CLOSE F.")))))))
+
+(deftest start-on-a-partial-key
+  (let [path (temp-path ".dat")]
+    (is (= "B1 B2 C1|C1|23\n"
+           (run-src (keyed-program path "ORGANIZATION INDEXED ACCESS DYNAMIC RECORD KEY IS K FILE STATUS IS FS" ""
+                                   ["01 R." "   05 K." "      10 K1 PIC X." "      10 K2 PIC X." "   05 V PIC X."]
+                                   ["01 FS PIC XX."]
+                                   "    OPEN OUTPUT F"
+                                   "    WRITE R FROM \"A1x\" WRITE R FROM \"B1x\" WRITE R FROM \"B2x\" WRITE R FROM \"C1x\""
+                                   "    CLOSE F OPEN INPUT F"
+                                   "    MOVE \"B\" TO K1 START F KEY IS EQUAL TO K1"
+                                   "    READ F NEXT DISPLAY K \" \" WITH NO ADVANCING READ F NEXT DISPLAY K \" \" WITH NO ADVANCING"
+                                   "    READ F NEXT DISPLAY K \"|\" WITH NO ADVANCING"
+                                   "    MOVE \"B\" TO K1 START F KEY IS GREATER THAN K1 READ F NEXT DISPLAY K \"|\" WITH NO ADVANCING"
+                                   "    MOVE \"D\" TO K1 START F KEY NOT LESS THAN K1 DISPLAY FS CLOSE F."))))))
+
 (deftest sequential-rewrite
   (let [path (temp-path ".dat")]
     (is (= "43\nAAAAA|XXXXX|CCCCC\n"
@@ -496,6 +543,15 @@
     (let [e (try (cob/cobol-source (programs ["MAIN" [] nil nil ["    CALL \"NOPE\"."]]))
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (re-find #"CALL \"NOPE\": program not found" (ex-message e)))))
+  (testing "an EXTERNAL record is shared by name between programs, without being passed"
+    (is (= "ZZ|0011|ZZ\n"
+           (run-src (programs ["MAIN" ["01 EXT-T1 IS EXTERNAL." "   05 E-X PIC XX." "   05 E-N PIC 9(4)." "01 W PIC 9."] nil nil
+                               ["    MOVE \"AA\" TO E-X MOVE 1 TO E-N"
+                                "    CALL \"SUB\" DISPLAY E-X \"|\" E-N \"|\" WITH NO ADVANCING CALL \"SHOW\"."]]
+                              ["SUB" ["01 EXT-T1 EXTERNAL." "   05 S-X PIC XX." "   05 S-N PIC 9(4)."] nil nil
+                               ["    MOVE \"ZZ\" TO S-X ADD 10 TO S-N GOBACK."]]
+                              ["SHOW" ["01 EXT-T1 IS EXTERNAL PIC X(6)."] nil nil
+                               ["    DISPLAY EXT-T1(1:2) GOBACK."]])))))
   (testing "a program with a LINKAGE SECTION also runs on its own, on its own storage"
     (let [p (cob/load-source (programs ["DOUBLE" [] ["01 L-N PIC 99."] "L-N" ["    COMPUTE L-N = L-N * 2."]]))]
       (cob/run p {:l-n 21})

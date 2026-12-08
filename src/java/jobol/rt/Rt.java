@@ -742,6 +742,21 @@ public final class Rt {
         }
     }
 
+    private static final java.util.Map<String, byte[]> EXTERNALS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // An EXTERNAL record: one area per name for the whole run, shared by every program that declares it.
+    public static byte[] external(String name, int size) {
+        byte[] b = EXTERNALS.computeIfAbsent(name, k -> {
+            byte[] a = new byte[size];
+            Arrays.fill(a, (byte) ' ');
+            return a;
+        });
+        if (b.length != size) {
+            throw new IllegalStateException("COBOL: EXTERNAL " + name + " is " + b.length + " bytes in one program and " + size + " in another");
+        }
+        return b;
+    }
+
     public static byte[] copyBytes(byte[] m, int off, int len) {
         len = byteLen(len);
         return Arrays.copyOfRange(m, off, off + len);

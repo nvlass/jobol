@@ -24,6 +24,7 @@ import java.util.TreeMap;
 //
 // On disk: LINE SEQUENTIAL is text; SEQUENTIAL is fixed-length records back to back; RELATIVE and
 // INDEXED are fixed slots of one flag byte ('Y' = live) plus the record. Relative record n is slot n-1.
+// A file with RECORD IS VARYING also keeps each record's length, as 4 bytes before it (after the flag).
 // Indexes are rebuilt in memory on OPEN: one sorted map per key, key bytes compared unsigned.
 public final class CobFile {
     public static final int INPUT = 1, OUTPUT = 2, EXTEND = 3, IO = 4;
@@ -63,6 +64,9 @@ public final class CobFile {
     private Key startKey;
     private boolean startInclusive;
 
+    private int minSize = -1;
+    private int lastLength;
+
     // keys: {offset in record, length, duplicates allowed (0/1)} * n, primary key first.
     public CobFile(String name, int org, int access, boolean optional, int recordSize, int[] keys) {
         this.name = name;
@@ -74,6 +78,16 @@ public final class CobFile {
         for (int i = 0; i < this.keys.length; i++) {
             this.keys[i] = new int[] {keys[3 * i], keys[3 * i + 1], keys[3 * i + 2]};
         }
+    }
+
+    // RECORD IS VARYING: records are minSize to recordSize bytes long, and each keeps its length.
+    public void varying(int min) {
+        this.minSize = Math.max(0, min);
+    }
+
+    // The length of the record the last successful READ returned.
+    public int lastLength() {
+        return lastLength;
     }
 
     // ------------------------------------------------------------------ open / close
@@ -183,6 +197,7 @@ public final class CobFile {
         int n = b.length;
         if (n > 0 && b[n - 1] == '\r') n--;
         int k = Math.min(n, recordSize);
+        lastLength = k;
         System.arraycopy(b, 0, m, off, k);
         for (int i = k; i < recordSize; i++) m[off + i] = ' ';
         return n > recordSize ? 6 : 0;
@@ -191,8 +206,7 @@ public final class CobFile {
     private int readSequential(byte[] m, int off) throws IOException {
         if (atEnd) return 46;
         if (seqPos >= slotCount()) { atEnd = true; return 10; }
-        raf.seek(seqPos * recordSize);
-        raf.readFully(m, off, recordSize);
+        readSlot(seqPos, m, off);
         lastSlot = seqPos++;
         return 0;
     }
@@ -265,7 +279,8 @@ public final class CobFile {
 
     // ------------------------------------------------------------------ start
 
-    public int start(byte[] m, int off, int op, int keyIdx, int relKey) {
+    // keyLen < the key's length starts on a leading part of the key (a partial key).
+    public int start(byte[] m, int off, int op, int keyIdx, int keyLen, int relKey) {
         if (mode != INPUT && mode != IO) return 47;
         canRewrite = false;
         atEnd = false;
@@ -285,15 +300,19 @@ public final class CobFile {
                 return 23;
             }
             if (org != INDEXED) return 30;
-            Key key = keyOf(m, off, keyIdx);
+            int full = keys[keyIdx][1], len = Math.min(keyLen, full);
+            byte[] lo = new byte[full], hi = new byte[full];
+            System.arraycopy(m, off + keys[keyIdx][0], lo, 0, len);
+            System.arraycopy(lo, 0, hi, 0, len);
+            Arrays.fill(hi, len, full, (byte) 0xFF);
             TreeMap<Key, List<Long>> t = index.get(keyIdx);
-            Key found = op == START_EQ ? (t.containsKey(key) ? key : null)
-                      : op == START_GT ? t.higherKey(key) : t.ceilingKey(key);
+            Key found = op == START_GT ? t.higherKey(new Key(hi)) : t.ceilingKey(new Key(lo));
             if (found == null) return 23;
+            if (op == START_EQ && !Arrays.equals(found.b, 0, len, lo, 0, len)) return 23;
             keyOfReference = keyIdx;
             lastKey = null;
-            startKey = key;
-            startInclusive = op != START_GT;
+            startKey = found;
+            startInclusive = true;
             return 0;
         } catch (IOException e) {
             return 30;
@@ -308,6 +327,7 @@ public final class CobFile {
         boolean ok = mode == OUTPUT || mode == EXTEND || (keyed && mode == IO && access != ACC_SEQUENTIAL);
         if (!ok) return 48;
         canRewrite = false;
+        if (org != LINE && badLength(len)) return 44;
         try {
             switch (org) {
                 case LINE: {
@@ -320,8 +340,7 @@ public final class CobFile {
                     return 0;
                 }
                 case SEQUENTIAL:
-                    raf.seek(raf.length());
-                    raf.write(m, off, recordSize);
+                    writeSlot(slotCount(), m, off, LIVE, len);
                     return 0;
                 case RELATIVE: {
                     long s;
@@ -331,7 +350,7 @@ public final class CobFile {
                         if (s < 0) return 24;
                         if (s < slotCount() && isLive(s)) return 22;
                     }
-                    writeSlot(s, m, off, LIVE);
+                    writeSlot(s, m, off, LIVE, len);
                     lastSlot = s;
                     nextWrite = s + 1;
                     return 0;
@@ -345,7 +364,7 @@ public final class CobFile {
                         }
                     }
                     long s = slotCount();
-                    writeSlot(s, m, off, LIVE);
+                    writeSlot(s, m, off, LIVE, len);
                     addToIndex(s, m, off);
                     lastSlot = s;
                     return status;
@@ -361,22 +380,23 @@ public final class CobFile {
         for (int i = before ? 1 : 0; i < lines; i++) out.write('\n');
     }
 
-    public int rewrite(byte[] m, int off, int relKey) {
+    public int rewrite(byte[] m, int off, int len, int relKey) {
         if (mode != IO) return 49;
         boolean afterRead = canRewrite;
         canRewrite = false;
+        if (badLength(len)) return 44;
         try {
             switch (org) {
                 case SEQUENTIAL:
                     if (!afterRead) return 43;
-                    raf.seek(lastSlot * recordSize);
-                    raf.write(m, off, recordSize);
+                    if (minSize >= 0 && len != lastLength) return 44;
+                    writeSlot(lastSlot, m, off, LIVE, len);
                     return 0;
                 case RELATIVE: {
                     long s = access == ACC_SEQUENTIAL ? (afterRead ? lastSlot : -1) : relKey - 1L;
                     if (access == ACC_SEQUENTIAL && !afterRead) return 43;
                     if (s < 0 || s >= slotCount() || !isLive(s)) return 23;
-                    writeSlot(s, m, off, LIVE);
+                    writeSlot(s, m, off, LIVE, len);
                     return 0;
                 }
                 case INDEXED: {
@@ -394,7 +414,7 @@ public final class CobFile {
                         if (keys[k][2] == 0 && other != null && !(other.size() == 1 && other.get(0) == s)) return 22;
                     }
                     removeFromIndex(s, old, 0);
-                    writeSlot(s, m, off, LIVE);
+                    writeSlot(s, m, off, LIVE, len);
                     addToIndex(s, m, off);
                     return 0;
                 }
@@ -451,7 +471,7 @@ public final class CobFile {
     }
 
     private int slotSize() {
-        return org == SEQUENTIAL ? recordSize : recordSize + 1;
+        return (org == SEQUENTIAL ? 0 : 1) + (minSize >= 0 ? 4 : 0) + recordSize;
     }
 
     private long slotCount() throws IOException {
@@ -463,16 +483,22 @@ public final class CobFile {
         return raf.read() == LIVE;
     }
 
+    private boolean badLength(int len) {
+        return minSize >= 0 && (len < minSize || len > recordSize);
+    }
+
     private boolean readSlot(long s, byte[] m, int off) throws IOException {
         raf.seek(s * slotSize());
-        if (raf.read() != LIVE) return false;
+        if (org != SEQUENTIAL && raf.read() != LIVE) return false;
+        lastLength = minSize >= 0 ? raf.readInt() : recordSize;
         raf.readFully(m, off, recordSize);
         return true;
     }
 
-    private void writeSlot(long s, byte[] m, int off, byte flag) throws IOException {
+    private void writeSlot(long s, byte[] m, int off, byte flag, int len) throws IOException {
         raf.seek(s * slotSize());
-        raf.write(flag);
+        if (org != SEQUENTIAL) raf.write(flag);
+        if (minSize >= 0) raf.writeInt(Math.min(len, recordSize));
         raf.write(m, off, recordSize);
     }
 

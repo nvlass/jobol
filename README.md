@@ -67,16 +67,16 @@ Not yet: `CORRESPONDING`, `RENAMES`, `PERFORM VARYING … AFTER`, `SCREEN SECTIO
 | Module | Programs | Compile | All tests pass | Tests passed | Tests failed |
 |---|---:|---:|---:|---:|---:|
 | NC (nucleus) | 95 | 52 | 43 | 2664 | 17 |
-| SQ (sequential files) | 85 | 58 | 49 | 328 | 6 |
-| RL (relative files) | 35 | 22 | 20 | 665 | 1 |
-| IX (indexed files) | 42 | 23 | 18 | 133 | 3 |
-| ST (sort/merge) | 40 | 32 | 21 | 200 | 8 |
+| SQ (sequential files) | 85 | 66 | 57 | 373 | 6 |
+| RL (relative files) | 35 | 29 | 27 | 1766 | 1 |
+| IX (indexed files) | 42 | 33 | 25 | 374 | 34 |
+| ST (sort/merge) | 40 | 35 | 22 | 207 | 8 |
 | SM (COPY, REPLACE) | 17 | 15 | 9 | 267 | 3 |
-| IC (CALL) | 47 | 40 | 17 | 213 | 1 |
+| IC (CALL) | 47 | 41 | 18 | 217 | 1 |
 | IF (intrinsic functions) | 45 | 9 | 3 | 67 | 0 |
-| **All** | **406** | **251** | **180** | **4537** | **39** |
+| **All** | **406** | **280** | **204** | **5935** | **70** |
 
-Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
+31 of the IX failures are in three programs (IX207A, IX208A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
 
 ## Documentation
 
@@ -100,13 +100,13 @@ Most programs that fail do not compile because they use something from the list 
 
 ## Next steps (roughly by value)
 
-1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): `IS EXTERNAL`/`IS GLOBAL`, `START … KEY IS`, `RECORD IS VARYING` (26 programs); intrinsic functions (trigonometry, dates, `RANDOM`, `ALL` subscripts: ~25); `RESERVE`, `WITH LOCK`, `PADDING`, `LINAGE` file clauses (20); `PERFORM VARYING … AFTER` (11); `GO TO … DEPENDING ON`, `CORRESPONDING`, `EVALUATE … ALSO`, `RENAMES`; `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
+1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): intrinsic functions (trigonometry, dates, `RANDOM`, `ALL` subscripts: ~25); `RESERVE`, `WITH LOCK`, `PADDING`, `LINAGE` file clauses (20); `PERFORM VARYING … AFTER` (11); `GLOBAL` and nested-program scoping (3), `EXTERNAL` files; `GO TO … DEPENDING ON`, `CORRESPONDING`, `EVALUATE … ALSO`, `RENAMES`; `SPECIAL-NAMES` (`DECIMAL-POINT IS COMMA`, `CURRENCY SIGN`).
 2. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
 3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
 4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
 5. **EBCDIC** data files, for data that comes straight off a mainframe.
 6. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18.
-7. **Files, remaining:** variable-length records in fixed-record files, `READ PREVIOUS`, partial-key `START`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
+7. **Files, remaining:** `READ PREVIOUS`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
 8. **Diagnostics:** semantic checks with source spans.
 
 ## License
