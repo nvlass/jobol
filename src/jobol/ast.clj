@@ -410,6 +410,8 @@
 
    :arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
    :add-op identity
+   :fn-arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
+   :fn-add-op identity
    :term (fn [x & more] (fold-binary x more {"*" :mul "/" :div}))
    :mul-op identity
    :power (fn [x & more] (reduce #(bin :pow %1 %2) x more))

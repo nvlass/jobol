@@ -785,6 +785,16 @@
                                   "    COMPUTE V = FUNCTION NUMVAL(\"3\") / 2"
                                   "    DISPLAY U \"|\" L \"|\" V \"|\" WITH NO ADVANCING"
                                   "    IF FUNCTION REVERSE(U) = \"OLLEH\" DISPLAY \"Y\" ELSE DISPLAY \"N\" END-IF.")))))
+  (testing "a ( after a function name opens its arguments; -5 in the arguments is a literal"
+    (is (= "gizzard   |-01|+01|+02|20\n"
+           (run-src (free-program ["01 S PIC X(10)." "01 N PIC S99." "01 A PIC 99 VALUE 12."]
+                                  "    MOVE FUNCTION LOWER-CASE(\"A\") TO S"
+                                  "    MOVE FUNCTION LOWER-CASE(FUNCTION LOWER-CASE(\"giZZard\")) TO S"
+                                  "    DISPLAY S \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION MOD(-11, -5) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION MOD(A - 5, 3) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    COMPUTE N = FUNCTION ORD(FUNCTION CHAR(2)) DISPLAY N \"|\" WITH NO ADVANCING"
+                                  "    DISPLAY FUNCTION CURRENT-DATE(1:2).")))))
   (testing "unknown functions are compile errors"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"FUNCTION FROB is not supported"
                           (c/compile-source (free-program ["01 X PIC 9."] "    COMPUTE X = FUNCTION FROB(1).")))))

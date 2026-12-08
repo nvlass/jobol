@@ -358,8 +358,14 @@ sign = '+' | '-'
 (* ---------- Operands ---------- *)
 
 <operand> = ref | literal | function-call
-function-call = <'FUNCTION'> WORD fn-args? refmod?
-fn-args = <'('> (fn-keyword | arith)* <')'>
+(* A "(" after the name always opens the arguments (or a reference modification); otherwise
+   FUNCTION F(FUNCTION G(X)) could also read as G with no arguments, then (X). Inside the arguments a
+   binary + or - must be followed by a space and an argument cannot start with one, so that
+   MOD(-11, -5) is two arguments and MOD(A - 5, 3) is two as well. *)
+function-call = <'FUNCTION'> WORD (fn-args refmod? | refmod | !'(')
+fn-args = <'('> (fn-keyword | fn-arith)* <')'>
+fn-arith = !#'[+-][\s,;]' term (fn-add-op term)*
+fn-add-op = #'[+-](?=[\s,;])'
 fn-keyword = 'LEADING' | 'TRAILING'
 <literal> = string-lit | number-lit | figurative | all-lit
 all-lit = <'ALL'> (string-lit | figurative)
