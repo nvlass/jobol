@@ -1,7 +1,8 @@
 (ns jobol.codegen
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
-            [jobol.data :as data])
+            [jobol.data :as data]
+            [jobol.options :as options])
   (:import [org.objectweb.asm ClassWriter MethodVisitor Label Opcodes Type]
            [java.nio.charset StandardCharsets]))
 
@@ -269,6 +270,10 @@
     (emit x)
     (insn ctx Opcodes/AASTORE)))
 
+(def ^:dynamic *options*
+  "The compiler switches in effect (see jobol.options)."
+  nil)
+
 (def ^:dynamic *compiled-at*
   "FUNCTION WHEN-COMPILED: the time generate started, in the format of FUNCTION CURRENT-DATE."
   nil)
@@ -363,6 +368,17 @@
     (do (rt ctx "strToNum" (str "(" STR ")" BD))
         (store-num ctx n k false))
     (store-alnum ctx n)))
+
+(defn- gen-store-accepted
+  "Stack: mem off len String. A numeric DISPLAY receiver follows the :accept switch (see jobol.options)."
+  [ctx n k]
+  (if (and (= :numeric k) (zero? (:format n 0)))
+    (if (= :characters (:accept *options*))
+      (rt ctx "setStr" (str "([BII" STR ")V"))
+      (do (push-int ctx (:size n))
+          (rt ctx "left" (str "(" STR "I)" STR))
+          (store-str ctx n k)))
+    (store-str ctx n k)))
 
 (defn- gen-move [ctx src dst]
   (let [sk (kind ctx src)
@@ -1614,7 +1630,7 @@
                   n (emit-loc ctx (:dst s))]
               (push-int ctx (:size n))
               (rt ctx "accept" (str "(I)" STR))
-              (store-str ctx n (field-kind n (:dst s))))
+              (gen-store-accepted ctx n (field-kind n (:dst s))))
     :accept-date (let [n (emit-loc ctx (:dst s))]
                    (when (#{"DATE YYYYDDD" "DAY YYYYMMDD" "DAY-OF-WEEK YYYYMMDD" "DAY-OF-WEEK YYYYDDD" "TIME YYYYMMDD" "TIME YYYYDDD"} (:what s))
                      (fail ctx (str "ACCEPT FROM " (:what s) " is not a valid form")))
@@ -1965,7 +1981,8 @@
   [ast opts]
   (let [ast (special-setup ast)]
     (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))
-              *compiled-at* (current-date-string)]
+              *compiled-at* (current-date-string)
+              *options* (or (:options opts) (options/defaults))]
       (generate* ast opts))))
 
 (defn- generate* [ast {:keys [source-file]}]

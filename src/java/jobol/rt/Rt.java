@@ -316,6 +316,10 @@ public final class Rt {
         }
     }
 
+    public static String left(String s, int n) {
+        return s.length() > n ? s.substring(0, n) : s;
+    }
+
     public static void fail(String msg) {
         throw new IllegalStateException(msg);
     }

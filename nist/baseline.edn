@@ -140,7 +140,7 @@
  "NC106A" :pass,
  "NC107A" :pass,
  "NC108M" :pass,
- "NC109M" :fail,
+ "NC109M" :pass,
  "NC110M" :no-report,
  "NC111A" :pass,
  "NC112A" :pass,

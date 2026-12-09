@@ -1,6 +1,7 @@
 (ns jobol.main
   (:require [clojure.pprint :refer [pprint]]
             [jobol.compiler :as c]
+            [jobol.options :as options]
             [jobol.parser :as parser]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -25,7 +26,9 @@ Commands:
 
 Options:
   -I dir                    copybook directory (repeatable; COBCPY is also searched)
-  -L dir                    where CALL looks for NAME.cbl (repeatable; default: the main file's directory)")
+  -L dir                    where CALL looks for NAME.cbl (repeatable; default: the main file's directory)
+  -f switch=value           a compiler switch (repeatable); see docs/language.md, Compiler switches:
+                            accept=truncate-move|characters")
 
 (defn- version [] (str/trim (slurp (io/resource "jobol/version.txt"))))
 
@@ -49,12 +52,13 @@ Options:
       "-L" (recur more (update opts :call-paths conj v))
       "-d" (recur more (assoc opts :out-dir v))
       "--jar" (recur more (assoc opts :jar v))
+      "-f" (recur more (update opts :options (fnil conj {}) (options/parse-switch v)))
       (if (str/starts-with? k "-")
         (throw (ex-info (str "Unknown option " k) {:type :usage}))
         (recur (rest args) (update opts :files conj k))))))
 
 (defn- compile-all [file opts]
-  (let [compile-opts (select-keys opts [:copy-paths])]
+  (let [compile-opts (select-keys opts [:copy-paths :options])]
     (for [f (cons file (:files opts))]
       (let [compiled (c/compile-file f compile-opts)]
         (print-warnings (:warnings compiled))
@@ -65,7 +69,8 @@ Options:
     "compile" (if-let [jar (:jar opts)]
                 (let [dirs (if (seq (:call-paths opts)) (:call-paths opts) [(or (.getParent (io/file file)) ".")])
                       {:keys [programs missing]} (c/write-jar! (doall (compile-all file opts)) jar
-                                                               {:copy-paths (:copy-paths opts) :call-paths dirs
+                                                               {:copy-paths (:copy-paths opts) :options (:options opts)
+                                                                :call-paths dirs
                                                                 :on-warnings print-warnings})]
                   (println "wrote" jar (str "(" (str/join ", " programs) ")"))
                   (when (seq missing)
@@ -82,7 +87,8 @@ Options:
                        (:call-paths opts)
                        [(or (.getParent (io/file file)) ".")])
                 program-classes (set (map #(.getName ^Class %) (cons cls classes)))]
-            (Rt/setResolver (c/source-resolver dirs {:copy-paths (:copy-paths opts) :on-warnings print-warnings}))
+            (Rt/setResolver (c/source-resolver dirs {:copy-paths (:copy-paths opts) :options (:options opts)
+                                                    :on-warnings print-warnings}))
             (try
               (let [p (Program/of cls)]
                 (.run p)

@@ -116,10 +116,19 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 
 ## Terminal I/O
 
-- `DISPLAY item … [UPON name] [WITH NO ADVANCING]`, `ACCEPT item`.
+- `DISPLAY item … [UPON name] [WITH NO ADVANCING]`, `ACCEPT item [FROM device]`, where the device is a mnemonic name of `SPECIAL-NAMES`, `SYSIN` or `CONSOLE`. `ACCEPT` reads one line; an item longer than an 80-column record takes the records that follow while each one read is a full 80 columns (input from cards or a file), so a short typed answer never waits for more. How the input goes into a numeric item is the `accept` switch (see [Compiler switches](#compiler-switches)).
+- `ACCEPT item FROM DATE [YYYYMMDD] | DAY [YYYYDDD] | DAY-OF-WEEK | TIME`: `YYMMDD`, `YYDDD`, 1 (Monday) to 7, `HHMMSShh`.
 - `DISPLAY item … AT LLCC | AT LLLCCC | [AT] LINE n COL[UMN] m [attributes]`, several positioned groups per statement, and `ACCEPT item AT … [attributes]`.
 - Attributes: `BLANK SCREEN`, `BLANK LINE`, `ERASE [EOL | EOS]`, `HIGHLIGHT`, `LOWLIGHT`, `REVERSE-VIDEO`, `BLINK`, `UNDERLINE`, `BELL`, `FOREGROUND-COLOR n`, `BACKGROUND-COLOR n` (0–7, COBOL numbering); for input `UPDATE` (show and keep the current value), `SECURE` (echo `*`), `PROMPT [char]`, `AUTO` (move on when the field is full).
 - Where the screen goes (a terminal, plain lines, a virtual screen) is chosen at run time: see [interop.md](interop.md#consoles-and-screens).
+
+## Compiler switches
+
+Some behaviour differs between COBOL compilers. A switch chooses one; the default is listed first. Set them with `-f name=value` on the command line, or `:options {:name :value}` from Clojure (see [interop.md](interop.md)).
+
+| Switch | Values | What it changes |
+|---|---|---|
+| `accept` | `truncate-move` (GnuCOBOL), `characters` (IBM) | `ACCEPT` into a numeric `DISPLAY` item. `truncate-move` cuts the input to the item's size, keeping the left part, then moves it as a number: `42` into `9(5)` is `00042`, and `0123456789` into `9(9)` is `012345678`. `characters` stores the characters left-justified with no conversion, as IBM Enterprise COBOL and a strict reading of COBOL-85 do: `42` into `9(5)` is `42   `, which is not valid numeric data. |
 
 ## Not supported yet
 

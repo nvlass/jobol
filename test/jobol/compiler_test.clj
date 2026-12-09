@@ -561,6 +561,11 @@
                    "    STOP RUN."]))
 
 (deftest repl-interop
+  (testing ":options sets compiler switches"
+    (let [src (str/join "\n" [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T." "DATA DIVISION."
+                              "WORKING-STORAGE SECTION." "01 N PIC 9(5)." "01 B REDEFINES N PIC X(5)."
+                              "PROCEDURE DIVISION." "    ACCEPT N DISPLAY B."])]
+      (is (= "42   \n" (with-in-str "42\n" (with-out-str (cob/cobol-source src {:options {:accept :characters}})))))))
   (let [p (cob/load-source interop-src)]
     (testing "DISPLAY and ACCEPT follow *out* and *in*"
       (is (= "ada      +00105.00\n"
@@ -921,6 +926,18 @@
                                                             "    DISPLAY \"[\" L(1:1) L(80:2) L(160:2) L(161:1) \"] [\" S(1:1) \"]\""
                                                             "    ACCEPT T ACCEPT S DISPLAY \"[\" T(1:1) \"] [\" S(1:1) \"]\"."))
                             (str (card "A") "\n" (card "B") "\n" (card "C") "\n" "D\n" "E\n" "F\n"))))))
+  (testing "ACCEPT into a numeric item: the accept switch"
+    (let [src (free-program ["01 N9 PIC 9(9)." "01 N5 PIC 9(5)." "01 N5-BYTES REDEFINES N5 PIC X(5)." "01 X5 PIC X(5)."]
+                            "    ACCEPT N9 ACCEPT N5 ACCEPT X5 DISPLAY N9 \"|\" N5-BYTES \"|\" X5 \"|\".")
+          input "0123456789\n42\n42\n"]
+      (is (= "012345678|00042|42   |\n" (run-capturing (c/compile-source src) input))
+          "truncate-move (GnuCOBOL), the default: cut to the item's size, then moved as a number")
+      (is (= "012345678|42   |42   |\n" (run-capturing (c/compile-source src {:options {:accept :characters}}) input))
+          "characters (IBM): stored as they are")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Switch accept cannot be sideways \(one of: characters, truncate-move\)"
+                            (c/compile-source src {:options {:accept :sideways}})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown compiler switch nosuch"
+                            (c/compile-source src {:options {:nosuch :x}})))))
   (testing "ACCEPT FROM a name that is not a mnemonic is an error"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not a mnemonic name"
                           (c/compile-source (free-program ["01 X PIC X."] "    ACCEPT X FROM NOWHERE.")))))
