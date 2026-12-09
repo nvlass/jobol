@@ -292,11 +292,11 @@
 
    :perform identity
    :perform-proc (fn [p & xs]
-                   {:op :perform :proc p :thru (first (filter string? xs)) :loop (first (filter map? xs))})
+                   {:op :perform :proc p :thru (first (remove :loop xs)) :loop (first (filter :loop xs))})
    :perform-inline (fn [& xs]
                      (let [[lp body] (if (:loop (first xs)) [(first xs) (rest xs)] [nil xs])]
                        {:op :perform-inline :loop lp :body (vec body)}))
-   :proc-name identity
+   :proc-name (fn ([p] p) ([p section] {:name p :in section}))
    :times (fn [n] {:loop :times :n n})
    :until (fn [& xs] {:loop :until :after (boolean (some :after xs)) :cond (last xs)})
    :varying (fn [& xs]
@@ -405,13 +405,15 @@
    :class-cond (fn [r & xs] {:t :class :ref r :negated (boolean (some #{"NOT"} xs))
                              :class (let [c (last xs)] (if (map? c) c (keyword (str/lower-case c))))})
    :class-name (fn [w] {:user w})
+   :sign-cond (fn [e & xs] {:t :sign :e e :negated (boolean (some #{"NOT"} xs))
+                            :op ({"POSITIVE" :gt "NEGATIVE" :lt "ZERO" :eq} (last xs))})
    :bare (fn [e] {:t :bare :e e})
    :abbrev (fn [op e] {:t :abbrev :op op :e e})
 
    :arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
    :add-op identity
-   :fn-arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
-   :fn-add-op identity
+   :list-arith (fn [x & more] (fold-binary x more {"+" :add "-" :sub}))
+   :list-add-op identity
    :term (fn [x & more] (fold-binary x more {"*" :mul "/" :div}))
    :mul-op identity
    :power (fn [x & more] (reduce #(bin :pow %1 %2) x more))

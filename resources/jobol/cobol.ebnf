@@ -85,12 +85,14 @@ fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
 linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
-data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
+(* A separator period is followed by a space, so VALUE .01, .11 is one entry with two values. *)
+data-entry = level (WORD | <'FILLER'>)? data-clause* <#'\.(?!\S)'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
 <data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | renames
 
 picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
-pic-string = #'(?:[A-Z$*+\-,/0-9<>@#%&!?^~`|_]|\([0-9]+\)|CR|DB|\.(?=[^\s.]))+'
+(* A period belongs to the picture unless a space follows it, so in PIC 999.. the first one does. *)
+pic-string = #'(?:[A-Z$*+\-,/0-9<>@#%&!?^~`|_]|\([0-9]+\)|CR|DB|\.(?=[^\s.]|\.(?!\S)))+'
 value = <('VALUE' | 'VALUES') ('IS' | 'ARE')?> value-item+
 value-item = literal (<'THRU' | 'THROUGH'> literal)?
 occurs = <'OCCURS'> integer occurs-to? <'TIMES'?> depending? occurs-key* indexed-by?
@@ -117,11 +119,13 @@ usage-kind = 'DISPLAY' | 'COMP' | 'COMP-1' | 'COMP-2' | 'COMP-3' | 'COMP-4' | 'C
 proc-division = <'PROCEDURE' 'DIVISION'> proc-using? <'.'> declaratives? sentence* paragraph* section*
 proc-using = <'USING'> (<'BY'? ('REFERENCE' | 'VALUE')>? WORD)+
 declaratives = <'DECLARATIVES' '.'> decl-section+ <'END' 'DECLARATIVES' '.'>
-decl-section = WORD <'SECTION' '.'> use sentence* paragraph*
+decl-section = proc-word <'SECTION' '.'> use sentence* paragraph*
 use = <'USE' 'GLOBAL'? 'AFTER' 'STANDARD'? ('ERROR' | 'EXCEPTION') 'PROCEDURE' 'ON'?> (use-mode | WORD+) <'.'>
 use-mode = 'INPUT' | 'OUTPUT' | 'I-O' | 'EXTEND'
-section = WORD <'SECTION' '.'> sentence* paragraph*
-paragraph = WORD <'.'> sentence*
+section = proc-word <'SECTION' '.'> sentence* paragraph*
+paragraph = proc-word <'.'> sentence*
+(* Paragraph and section names may be all digits: GO TO 3 4 5 DEPENDING ON N. *)
+<proc-word> = WORD | #'[0-9]+(?![0-9A-Z-])'
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
@@ -303,7 +307,7 @@ when-other = <'WHEN' 'OTHER'> stmts
 perform = <'PERFORM'> (perform-proc | perform-inline)
 perform-proc = proc-name (<'THRU' | 'THROUGH'> proc-name)? loop?
 perform-inline = loop? statement* <'END-PERFORM'>
-proc-name = WORD
+proc-name = proc-word (<'OF' | 'IN'> proc-word)?
 <loop> = times | until | varying
 times = operand <'TIMES'>
 until = test-when? <'UNTIL'> condition
@@ -328,10 +332,10 @@ condition = and-cond (<'OR'> and-cond)*
 and-cond = not-cond (<'AND'> not-cond)*
 <not-cond> = negation | simple-cond
 negation = <'NOT'> not-cond
-<simple-cond> = relation | class-cond | abbrev | bare | <'('> condition <')'>
+<simple-cond> = relation | class-cond | sign-cond | abbrev | bare | <'('> condition <')'>
 (* A = 1 OR > 5 OR 7: the subject, and then the operator, may be left out after a relation. A bare
    operand is that, or a condition name; which one is only known once data names are resolved. *)
-abbrev = rel-op arith
+abbrev = <'IS'?> rel-op arith
 bare = arith
 relation = arith <'IS'?> rel-op arith
 <rel-op> = eq | ne | ge | le | gt | lt
@@ -343,6 +347,7 @@ ge = <'>=' | 'GREATER' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '<' | 'NOT' 'LESS' 'TH
 le = <'<=' | 'LESS' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '>' | 'NOT' 'GREATER' 'THAN'?>
 class-cond = ref <'IS'?> 'NOT'? ('NUMERIC' | 'ALPHABETIC' | 'ALPHABETIC-UPPER' | 'ALPHABETIC-LOWER' | class-name)
 class-name = WORD
+sign-cond = arith <'IS'?> 'NOT'? ('POSITIVE' | 'NEGATIVE' | 'ZERO')
 
 (* ---------- Arithmetic ---------- *)
 
@@ -359,16 +364,17 @@ sign = '+' | '-'
 
 <operand> = ref | literal | function-call
 (* A "(" after the name always opens the arguments (or a reference modification); otherwise
-   FUNCTION F(FUNCTION G(X)) could also read as G with no arguments, then (X). Inside the arguments a
-   binary + or - must be followed by a space and an argument cannot start with one, so that
-   MOD(-11, -5) is two arguments and MOD(A - 5, 3) is two as well. A comma before "(" is not
-   whitespace (see parser.clj), so MAX(B, (C + 1)) is two arguments, not B subscripted. *)
+   FUNCTION F(FUNCTION G(X)) could also read as G with no arguments, then (X). A comma before "(" is
+   not whitespace (see parser.clj), so MAX(B, (C + 1)) is two arguments, not B subscripted. *)
 function-call = <'FUNCTION'> fn-name (fn-args refmod? | refmod | !'(')
 <fn-name> = WORD | 'RANDOM'
 fn-args = <'('> (fn-arg (<','>? fn-arg)*)? <')'>
-<fn-arg> = fn-keyword | fn-arith
-fn-arith = !#'[+-][\s,;]' term (fn-add-op term)*
-fn-add-op = #'[+-](?=[\s,;])'
+<fn-arg> = fn-keyword | list-arith
+(* An expression in a list (function arguments, subscripts): a binary + or - must be followed by a
+   space and an item cannot start with one, so MOD(-11, -5) and E(+3 +2) are two items, and so are
+   MOD(A - 5, 3) and E(I + 1, 2). *)
+list-arith = !#'[+-][\s,;]' term (list-add-op term)*
+list-add-op = #'[+-](?=[\s,;])'
 fn-keyword = 'LEADING' | 'TRAILING'
 <literal> = string-lit | number-lit | figurative | all-lit
 all-lit = <'ALL'> (string-lit | figurative)
@@ -381,7 +387,7 @@ figurative = 'ZERO' | 'ZEROS' | 'ZEROES' | 'SPACE' | 'SPACES' | 'HIGH-VALUE' | '
 
 ref = WORD qualifier* subscript? refmod?
 qualifier = <'OF' | 'IN'> WORD
-subscript = <'('> sub-item (<','>? !add-op sub-item)* <')'>
-<sub-item> = arith | all-sub
+subscript = <'('> sub-item (<','>? sub-item)* <')'>
+<sub-item> = list-arith | all-sub
 all-sub = <'ALL'>
 refmod = <'('> arith <':'> arith? <')'>

@@ -17,7 +17,7 @@
         {:kind :numeric :signed signed :scale (count frac) :size (+ (count int-part) (count frac))})
 
       ;; P is a digit position that is not stored: 99PPP holds thousands, PPP99 or VPPP99 hundred-thousandths.
-      (re-matches #"S?V?P+9+" p)
+      (re-matches #"S?V?P+9*" p)
       {:kind :numeric :signed signed :scale (+ (count (filter #{\P} p)) digits) :size digits}
 
       (re-matches #"S?9+P+V?" p)
@@ -29,7 +29,7 @@
       (re-matches #"[XA9B0/]*[XA][XA9B0/]*" p)
       {:kind :alnum :alnum-mask p :size (count p)}
 
-      (re-matches #"(?:[9ZV.,$+\-*B0/]|CR|DB)+" p)
+      (re-matches #"(?:[9ZPV.,$+\-*B0/]|CR|DB)+" p)
       {:kind :edited :mask p :size (count (str/replace p #"[VSP]" ""))}
 
       :else (fail (str "Unsupported PICTURE " pic) {:pic pic}))))
@@ -107,15 +107,16 @@
   (let [n (nodes id)
         kids (:children n)]
     (if (or (seq kids) (zero? id))
-      (do (when (:pic n) (fail (str "Group item " (:name n) " cannot have a PICTURE") {:name (:name n)}))
+      (do (when (and (:pic n) (not (:index n))) (fail (str "Group item " (:name n) " cannot have a PICTURE") {:name (:name n)}))
           (loop [[k & ks] kids, nodes nodes, cur offset, done []]
             (if (nil? k)
-              (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
+              (-> (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
+                  (update id dissoc :pic :index))
               (let [nodes (reduce (fn [nodes clause]
                                     (if (and (clause n) (not (clause (nodes k))))
                                       (assoc-in nodes [k clause] (clause n))
                                       nodes))
-                                  nodes [:usage :sign])
+                                  nodes (if (:index n) [:usage :sign :pic :index] [:usage :sign]))
                     kn (nodes k)
                     fd-sibling (when (:fd kn) (some #(when (= (:fd kn) (:fd (nodes %))) %) done))
                     start (cond (:redefines kn) (sibling-offset nodes done (:redefines kn))
@@ -311,9 +312,10 @@
              :numeric (Rt/setNum bs off size (BigDecimal. ^String (:v lit)) (int (:scale n)) (boolean (:signed n)) false)
              :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:rmask n (:mask n)))
              (Rt/setStr bs off size ^String (:v lit)))
-      :str (if (= :numeric (:kind n))
+      ;; An alphanumeric VALUE on a numeric DISPLAY item (an extension NIST uses) is stored as characters.
+      :str (if (and (= :numeric (:kind n)) (not= 0 (:format n 0)))
              (fail (str "Alphanumeric VALUE for numeric item " (:name n)) {:name (:name n)})
-             (Rt/setStr bs off size ^String (:v lit))))))
+             (Rt/setStr bs off (int (if (= :numeric (:kind n)) (:size n) size)) ^String (:v lit))))))
 
 (defn- init-node! [bs nodes id base values?]
   (let [n (nodes id)]

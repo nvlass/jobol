@@ -327,7 +327,7 @@
   "[digits scale] of a numeric-edited mask: digit positions, a floating $ + - string counting one less."
   [mask]
   (let [[int-part frac] (str/split (str/replace mask #"CR|DB" "") #"[.V]" 2)
-        positions (fn [s] (+ (count (re-seq #"[9Z*]" s))
+        positions (fn [s] (+ (count (re-seq #"[9Z*P]" s))
                              (reduce + (for [c "$+-"] (max 0 (dec (count (filter #{c} s))))))))]
     [(+ (positions int-part) (positions (or frac ""))) (positions (or frac ""))]))
 
@@ -441,6 +441,14 @@
           (do (ldc ctx w) (rt ctx "cmpFigColl" (str "(" STR STR STR ")I")))
           (rt ctx "cmpFig" (str "(" STR STR ")I"))))))
 
+(defn- emit-cmp-str
+  "In a nonnumeric comparison an unsigned DISPLAY item is its characters (BLANK WHEN ZERO: spaces), other numbers their digits."
+  [ctx x k]
+  (emit-str ctx x (if (and (= k :numeric) (= :ref (:t x))
+                           (let [n (data/resolve-data (:data ctx) x)] (and (zero? (:format n 0)) (not (:signed n)))))
+                    :raw
+                    :move)))
+
 (defn- emit-cmp
   "Pushes an int whose sign is the comparison of l and r."
   [ctx l r]
@@ -451,8 +459,8 @@
       (= rk :fig) (emit-fig-cmp ctx l lk r)
       (= lk :fig) (do (emit-fig-cmp ctx r rk l) (insn ctx Opcodes/INEG))
       (= lk rk :numeric) (do (emit-num ctx l) (emit-num ctx r) (bd-call ctx "compareTo" (str "(" BD ")I")))
-      :else (do (emit-str ctx l :move)
-                (emit-str ctx r :move)
+      :else (do (emit-cmp-str ctx l lk)
+                (emit-cmp-str ctx r rk)
                 (if-let [w (get-in ctx [:data :special :collate])]
                   (do (ldc ctx w) (rt ctx "cmpStrColl" (str "(" STR STR STR ")I")))
                   (rt ctx "cmpStr" (str "(" STR STR ")I")))))))
@@ -503,6 +511,7 @@
     :bare (if (= :ref (:t (:e c)))
             (gen-jump ctx {:t :cond-name :ref (:e c)} jump-if target)
             (fail ctx "A condition needs a relation operator, or a relation before it to abbreviate"))
+    :sign (gen-jump ctx {:t :rel :op (:op c) :l (:e c) :r {:t :num :v "0"}} (not= jump-if (:negated c)) target)
     :abbrev (fail ctx "An abbreviated condition needs a relation before it to take its subject from")
     :class (let [n (data/resolve-data (:data ctx) (:ref c))]
              (emit-str ctx (:ref c) :raw)
@@ -529,12 +538,13 @@
 
 (defn- find-proc
   "{:first id :last id}: the methods a paragraph or section starts at and ends with."
-  [ctx name]
-  (or (get-in ctx [:sections name])
-      (let [cands (filter #(= name (:name %)) (:procs ctx))]
-        (or (first (filter #(= (:section ctx) (:section %)) cands))
-            (first cands)))
-      (fail ctx (str "Undefined paragraph or section " name))))
+  [ctx proc]
+  (let [{:keys [name in]} (if (string? proc) {:name proc} proc)]
+    (or (when-not in (get-in ctx [:sections name]))
+        (let [cands (filter #(and (= name (:name %)) (or (nil? in) (= in (:section %)))) (:procs ctx))]
+          (or (first (filter #(= (:section ctx) (:section %)) cands))
+              (first cands)))
+        (fail ctx (str "Undefined paragraph or section " name (when in (str " in " in)))))))
 
 (defn- gen-call
   "Out-of-line PERFORM: run the procedures from `from` to the end of `thru`; when the program ended
@@ -1150,9 +1160,17 @@
   (let [dirs (into {} (for [{:keys [dir names]} (:keys t), nm names] [nm dir]))
         order (vec (mapcat :names (:keys t)))
         rels (if (= :and (:t c)) (:cs c) [c])
+        ;; A condition name with one value, on a key: WHEN LASTA (IDX) is DEC-KEY (IDX) = "AA".
+        cond-key (fn [r]
+                   (let [ref (case (:t r) :bare (:e r) :cond-name (:ref r) nil)
+                         cn (when (= :ref (:t ref)) (data/resolve-cond (:data ctx) ref))
+                         [{:keys [lo hi]} more] (:values cn)]
+                     (when (and cn lo (not hi) (not more) (dirs (first (:path cn))))
+                       [(assoc ref :name (first (:path cn)) :node (:parent cn)) lo])))
         pairs (for [r rels]
                 (let [[k v] (cond (and (= :rel (:t r)) (= :eq (:op r)) (dirs (:name (:l r)))) [(:l r) (:r r)]
                                   (and (= :rel (:t r)) (= :eq (:op r)) (dirs (:name (:r r)))) [(:r r) (:l r)]
+                                  (cond-key r) (cond-key r)
                                   :else (fail ctx (str "SEARCH ALL: WHEN must be KEY = value conditions joined by AND, keys of "
                                                        (:name t) ": " (str/join ", " order))))]
                   [k v (= :desc (dirs (:name k)))]))]

@@ -56,7 +56,15 @@
               [1234M "***,**9" "**1,234"]
               [0M "ZZZ" "   "]
               [-7M "---9" "  -7"]
-              [7M "+ZZ9" "+  7"]]))
+              [7M "+ZZ9" "+  7"]
+              [98765M "ZZZPP" "987"]
+              [0.00123M "PPZZ" "12"]
+              [12M "+++.++" "+12.00"]
+              [-12.34M "---.--" "-12.34"]
+              [0.02M "$$$.$$" "  $.02"]
+              [1234.56M "$$,$$$.$$" "$1,234.56"]
+              [0M "**.**" "**.**"]
+              [0M "+++.++" "      "]]))
 
 (deftest zoned-decimal-storage
   (let [m (byte-array 4)]
@@ -908,6 +916,11 @@
       (is (re-find #"CUSTOMER SHOWN" (last (:screens (ex-data e))))))))
 
 (deftest tables-search-and-odo
+  (testing "a signed literal starts a new subscript; a spaced + or - is relative subscripting"
+    (is (= "8 1 5 8 2\n"
+           (run-src (free-program ["01 GRID VALUE \"123456789\"." "   02 ROW OCCURS 3." "      03 E PIC 9 OCCURS 3."
+                                   "01 S1 PIC 9 VALUE 1." "01 S2 PIC 9 VALUE 2."]
+                                  "    DISPLAY E(+3 +2) \" \" E (S1  +1) \" \" E(S1 + 1, +2) \" \" E( +3; +2 ) \" \" E(S2 - 1 S2).")))))
   (testing "SEARCH ALL finds every entry of a sorted table and misses every gap"
     (is (= "50 FOUND 51 MISSED\n"
            (run-src (free-program ["01 T. 05 E OCCURS 50 ASCENDING KEY K INDEXED BY X. 10 K PIC 999."
@@ -917,6 +930,13 @@
                                   "        SEARCH ALL E AT END ADD 1 TO M WHEN K(X) = I ADD 1 TO F END-SEARCH"
                                   "    END-PERFORM"
                                   "    DISPLAY F \" FOUND \" M \" MISSED\".")))))
+  (testing "SEARCH ALL with a condition name on a key, alone or with a relation"
+    (is (= "3 2\n"
+           (run-src (free-program ["01 T VALUE \"C1B2B3A4\"." "  05 E OCCURS 4 DESCENDING KEY A ASCENDING KEY B INDEXED BY X."
+                                   "    10 A PIC X. 88 A-IS-B VALUE \"B\"." "    10 B PIC 9. 88 B-IS-3 VALUE 3."]
+                                  "    SEARCH ALL E WHEN A-IS-B (X) AND B-IS-3 (X) DISPLAY X \" \" WITH NO ADVANCING END-SEARCH"
+                                  "    SEARCH ALL E WHEN A (X) = \"B\" AND B-IS-3 (X) CONTINUE END-SEARCH"
+                                  "    SEARCH ALL E WHEN A-IS-B (X) AND B (X) = 2 DISPLAY X END-SEARCH.")))))
   (testing "SEARCH ALL with a descending major key and an ascending minor key, on a DEPENDING ON table"
     (is (= "B2 AT 3\nNOT FOUND\nNOT FOUND\n"
            (run-src (free-program ["01 T. 05 N PIC 9 VALUE 4."
@@ -1010,6 +1030,31 @@
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
 
 (deftest data-clauses
+  (testing "an alphanumeric VALUE on a numeric DISPLAY item is stored as characters; not on a binary one"
+    (is (= "007 8\n"
+           (run-src (free-program ["77 D PIC 999 VALUE \"007\"."]
+                                  "    DISPLAY D \" \" WITH NO ADVANCING ADD 1 TO D DISPLAY D(3:1)."))))
+    (is (= "Y\n"
+           (run-src (free-program ["01 S PIC 9(5) VALUE ZERO." "01 R PIC 9(9) BLANK ZERO."]
+                                  "    MOVE S TO R IF R = \"         \" AND S = \"00000\" DISPLAY \"Y\"."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Alphanumeric VALUE for numeric item B"
+                          (c/compile-source (free-program ["77 B PIC 99 COMP VALUE \"07\"."] "    STOP RUN.")))))
+  (testing "P in edited and unstored pictures; a picture that ends in a period"
+    (is (= "[ 12][123.] Q\n"
+           (run-src (free-program ["01 A PIC 999PP VALUE 01200." "01 E PIC ZZZPP." "01 Q PIC P VALUE ZERO."
+                                   "01 D PIC 999.."]
+                                  "    MOVE A TO E MOVE 123 TO D"
+                                  "    DISPLAY \"[\" E \"][\" D \"]\" WITH NO ADVANCING"
+                                  "    IF Q = 0 DISPLAY \" Q\".")))))
+  (testing "USAGE INDEX on a group applies to its elementary items"
+    (is (= "4 7\n"
+           (run-src (free-program ["01 G USAGE IS INDEX." "  02 I1." "  02 I2 USAGE INDEX."]
+                                  "    SET I1 TO 4 SET I2 TO 7 SET I1 I2 UP BY 0"
+                                  "    IF I1 = 4 AND I2 = 7 DISPLAY \"4 7\".")))))
+  (testing "a period in a value list is a decimal point, not the end of the entry"
+    (is (= "Y\n"
+           (run-src (free-program ["77 N PIC 9V99 VALUE .11." "    88 C VALUE .01, .11, .21 .81."]
+                                  "    IF C DISPLAY \"Y\".")))))
   (testing "SIGN LEADING / TRAILING, SEPARATE or not, also inherited from a group"
     (is (= "-05|05-|p5|-3\n-04 -04 +01 Y\n"
            (run-src (free-program ["01 G1." "  05 L PIC S99 SIGN LEADING SEPARATE CHARACTER."
@@ -1056,7 +1101,26 @@
                            "A. DISPLAY \"a\" GO TO T-X."
                            "B. DISPLAY \"b\" GO TO T-X."
                            "C. DISPLAY \"c\"."
-                           "T-X. EXIT.")))))
+                           "T-X. EXIT."))))
+  (testing "paragraph and section names may be all digits"
+    (is (= "4\n01\n"
+           (run-src (program ["01 K PIC 9 VALUE 2."]
+                             "    GO TO 3 4 5 DEPENDING ON K."
+                             "3. DISPLAY \"3\"."
+                             "4. DISPLAY \"4\" PERFORM 01."
+                             "    STOP RUN."
+                             "5. DISPLAY \"5\"."
+                             "01. DISPLAY \"01\"."))))
+  (testing "a paragraph name may be qualified by its section"
+    (is (= "s2 s1 s2\n"
+           (run-src (program ["01 K PIC 9 VALUE 0."]
+                             "M SECTION."
+                             "    PERFORM P OF S2 PERFORM P IN S1 GO TO P OF S2."
+                             "S1 SECTION."
+                             "P. DISPLAY \"s1 \" WITH NO ADVANCING."
+                             "S2 SECTION."
+                             "P. ADD 1 TO K IF K = 1 DISPLAY \"s2 \" WITH NO ADVANCING"
+                             "    ELSE DISPLAY \"s2\" STOP RUN.")))))))
 
 (deftest corresponding
   (is (= (str "ABC  507012-0\n" "ABC  514024-0\n" "ABC  507012-0\n" "SE\n" "ABC  599024-0\n")
@@ -1191,15 +1255,25 @@
                                 "    UNSTRING S DELIMITED BY ALL \"*\" INTO P Q"
                                 "    DISPLAY N \" \" P \" \" Q.")))))
 
+(deftest sign-conditions
+  (is (= "1\n2\n3\n4\n"
+         (run-src (free-program ["01 A PIC S99 VALUE -3." "01 Z PIC 9 VALUE 0." "01 P PIC 9V9 VALUE 0.5."]
+                                "    IF A NEGATIVE DISPLAY \"1\" END-IF"
+                                "    IF A IS NOT POSITIVE AND Z ZERO AND P POSITIVE DISPLAY \"2\" END-IF"
+                                "    IF A + 4 POSITIVE AND NOT Z NOT ZERO DISPLAY \"3\" END-IF"
+                                "    IF Z = ZEROS AND A NOT ZERO DISPLAY \"4\" END-IF"
+                                "    IF A POSITIVE OR Z NOT ZERO DISPLAY \"bad\" END-IF.")))))
+
 (deftest abbreviated-conditions
-  (is (= "1\n2\n3\n4\n5\n6\n"
+  (is (= "1\n2\n3\n4\n5\n6\n7\n"
          (run-src (free-program ["01 A PIC 9 VALUE 5." "01 B PIC 9 VALUE 3." "01 F PIC 9 VALUE 1. 88 F-ON VALUE 1."]
                                 "    IF A = 1 OR 5 DISPLAY \"1\" END-IF"
                                 "    IF A > 1 AND < 9 DISPLAY \"2\" END-IF"
                                 "    IF A = 1 OR 2 OR 3 DISPLAY \"X\" ELSE DISPLAY \"3\" END-IF"
                                 "    IF A > B AND F-ON DISPLAY \"4\" END-IF"
                                 "    IF A = 7 OR B DISPLAY \"X\" ELSE DISPLAY \"5\" END-IF"
-                                "    IF A NOT = 1 AND 2 DISPLAY \"6\" END-IF.")))))
+                                "    IF A NOT = 1 AND 2 DISPLAY \"6\" END-IF"
+                                "    IF A > 1 AND IS NOT LESS THAN B DISPLAY \"7\" END-IF.")))))
 
 (deftest sentence-scoped-statements
   (testing "EVALUATE and SEARCH may end at the period"

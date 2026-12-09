@@ -167,6 +167,7 @@ public final class Rt {
             default: return getBinary(m, off, byteLen(len), scale, signed);
         }
         len &= DIGITS;
+        if (len == 0) return BigDecimal.ZERO; // PIC P: no stored digits
         boolean neg = false;
         if (fmt == 5) neg = m[off++] == '-';
         else if (fmt == 6) neg = m[off + len] == '-';
@@ -313,11 +314,11 @@ public final class Rt {
     // A mask may start with a locale header: \u0001, the decimal point ('.' or ','), the currency
     // sign, \u0002. The mask itself always uses '.' and '$'.
     public static String edit(BigDecimal v, String mask) {
-        if (mask.isEmpty() || mask.charAt(0) != '\u0001') return new Editor(v, mask).run();
+        if (mask.isEmpty() || mask.charAt(0) != '\u0001') return editP(v, mask);
         int end = mask.indexOf('\u0002');
         boolean comma = mask.charAt(1) == ',';
         String currency = mask.substring(2, end);
-        String out = new Editor(v, mask.substring(end + 1)).run();
+        String out = editP(v, mask.substring(end + 1));
         StringBuilder sb = new StringBuilder(out.length());
         for (int i = 0; i < out.length(); i++) {
             char c = out.charAt(i);
@@ -327,6 +328,22 @@ public final class Rt {
             else sb.append(c);
         }
         return sb.toString();
+    }
+
+    // P is a digit position that is not printed: ZZZPP shows hundreds, PPZZ hundredths of a hundredth.
+    private static String editP(BigDecimal v, String mask) {
+        int p = mask.indexOf('P');
+        if (p < 0) return new Editor(v, mask).run();
+        int k = 0, after = 0;
+        for (int i = 0; i < mask.length(); i++) {
+            char c = mask.charAt(i);
+            if (c == 'P') k++;
+            else if (i > p && "9Z*".indexOf(c) >= 0) after++;
+        }
+        boolean leading = true;
+        for (int i = 0; i < p; i++) if ("9Z*".indexOf(mask.charAt(i)) >= 0) leading = false;
+        if (leading) return new Editor(v.movePointRight(k + after), mask.replaceAll("[PV]", "")).run();
+        return new Editor(v.movePointLeft(k), mask.replace("P", "")).run();
     }
 
     // DECIMAL-POINT IS COMMA: an edited value read back as a number.
@@ -387,7 +404,8 @@ public final class Rt {
                     flt = c;
                     fltStart = i;
                     int j = i;
-                    while (j < n && (mask.charAt(j) == c || (mask.charAt(j) == ',' && j + 1 < n && mask.charAt(j + 1) == c))) j++;
+                    // The string goes on over insertion commas and the decimal point: in $$$.$$ all five are digit positions.
+                    while (j < n && (mask.charAt(j) == c || (",.V".indexOf(mask.charAt(j)) >= 0 && j + 1 < n && mask.charAt(j + 1) == c))) j++;
                     fltEnd = j;
                     break;
                 }
@@ -420,7 +438,13 @@ public final class Rt {
         String run() {
             char fillCh = mask.indexOf('*') >= 0 ? '*' : ' ';
             if (mask.indexOf('9') < 0 && ds.chars().allMatch(c -> c == '0')) {
-                return String.valueOf(fillCh).repeat(n - count('V') - count('S') - count('P'));
+                if (fillCh == ' ') return " ".repeat(n - count('V') - count('S') - count('P'));
+                StringBuilder sb = new StringBuilder(n);
+                for (int i = 0; i < n; i++) {
+                    char c = mask.charAt(i);
+                    if (c != 'V' && c != 'S' && c != 'P') sb.append(c == '.' ? '.' : '*');
+                }
+                return sb.toString();
             }
             for (int i = 0; i < n; i++) {
                 char c = mask.charAt(i);
