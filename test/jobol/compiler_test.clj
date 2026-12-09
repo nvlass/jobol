@@ -930,6 +930,13 @@
                                   "        SEARCH ALL E AT END ADD 1 TO M WHEN K(X) = I ADD 1 TO F END-SEARCH"
                                   "    END-PERFORM"
                                   "    DISPLAY F \" FOUND \" M \" MISSED\".")))))
+  (testing "SEARCH ALL with a condition name on a key, alone or with a relation"
+    (is (= "3 2\n"
+           (run-src (free-program ["01 T VALUE \"C1B2B3A4\"." "  05 E OCCURS 4 DESCENDING KEY A ASCENDING KEY B INDEXED BY X."
+                                   "    10 A PIC X. 88 A-IS-B VALUE \"B\"." "    10 B PIC 9. 88 B-IS-3 VALUE 3."]
+                                  "    SEARCH ALL E WHEN A-IS-B (X) AND B-IS-3 (X) DISPLAY X \" \" WITH NO ADVANCING END-SEARCH"
+                                  "    SEARCH ALL E WHEN A (X) = \"B\" AND B-IS-3 (X) CONTINUE END-SEARCH"
+                                  "    SEARCH ALL E WHEN A-IS-B (X) AND B (X) = 2 DISPLAY X END-SEARCH.")))))
   (testing "SEARCH ALL with a descending major key and an ascending minor key, on a DEPENDING ON table"
     (is (= "B2 AT 3\nNOT FOUND\nNOT FOUND\n"
            (run-src (free-program ["01 T. 05 N PIC 9 VALUE 4."
@@ -1103,7 +1110,17 @@
                              "4. DISPLAY \"4\" PERFORM 01."
                              "    STOP RUN."
                              "5. DISPLAY \"5\"."
-                             "01. DISPLAY \"01\"."))))))
+                             "01. DISPLAY \"01\"."))))
+  (testing "a paragraph name may be qualified by its section"
+    (is (= "s2 s1 s2\n"
+           (run-src (program ["01 K PIC 9 VALUE 0."]
+                             "M SECTION."
+                             "    PERFORM P OF S2 PERFORM P IN S1 GO TO P OF S2."
+                             "S1 SECTION."
+                             "P. DISPLAY \"s1 \" WITH NO ADVANCING."
+                             "S2 SECTION."
+                             "P. ADD 1 TO K IF K = 1 DISPLAY \"s2 \" WITH NO ADVANCING"
+                             "    ELSE DISPLAY \"s2\" STOP RUN.")))))))
 
 (deftest corresponding
   (is (= (str "ABC  507012-0\n" "ABC  514024-0\n" "ABC  507012-0\n" "SE\n" "ABC  599024-0\n")

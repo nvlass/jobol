@@ -292,11 +292,11 @@
 
    :perform identity
    :perform-proc (fn [p & xs]
-                   {:op :perform :proc p :thru (first (filter string? xs)) :loop (first (filter map? xs))})
+                   {:op :perform :proc p :thru (first (remove :loop xs)) :loop (first (filter :loop xs))})
    :perform-inline (fn [& xs]
                      (let [[lp body] (if (:loop (first xs)) [(first xs) (rest xs)] [nil xs])]
                        {:op :perform-inline :loop lp :body (vec body)}))
-   :proc-name identity
+   :proc-name (fn ([p] p) ([p section] {:name p :in section}))
    :times (fn [n] {:loop :times :n n})
    :until (fn [& xs] {:loop :until :after (boolean (some :after xs)) :cond (last xs)})
    :varying (fn [& xs]

@@ -538,12 +538,13 @@
 
 (defn- find-proc
   "{:first id :last id}: the methods a paragraph or section starts at and ends with."
-  [ctx name]
-  (or (get-in ctx [:sections name])
-      (let [cands (filter #(= name (:name %)) (:procs ctx))]
-        (or (first (filter #(= (:section ctx) (:section %)) cands))
-            (first cands)))
-      (fail ctx (str "Undefined paragraph or section " name))))
+  [ctx proc]
+  (let [{:keys [name in]} (if (string? proc) {:name proc} proc)]
+    (or (when-not in (get-in ctx [:sections name]))
+        (let [cands (filter #(and (= name (:name %)) (or (nil? in) (= in (:section %)))) (:procs ctx))]
+          (or (first (filter #(= (:section ctx) (:section %)) cands))
+              (first cands)))
+        (fail ctx (str "Undefined paragraph or section " name (when in (str " in " in)))))))
 
 (defn- gen-call
   "Out-of-line PERFORM: run the procedures from `from` to the end of `thru`; when the program ended
@@ -1159,9 +1160,17 @@
   (let [dirs (into {} (for [{:keys [dir names]} (:keys t), nm names] [nm dir]))
         order (vec (mapcat :names (:keys t)))
         rels (if (= :and (:t c)) (:cs c) [c])
+        ;; A condition name with one value, on a key: WHEN LASTA (IDX) is DEC-KEY (IDX) = "AA".
+        cond-key (fn [r]
+                   (let [ref (case (:t r) :bare (:e r) :cond-name (:ref r) nil)
+                         cn (when (= :ref (:t ref)) (data/resolve-cond (:data ctx) ref))
+                         [{:keys [lo hi]} more] (:values cn)]
+                     (when (and cn lo (not hi) (not more) (dirs (first (:path cn))))
+                       [(assoc ref :name (first (:path cn)) :node (:parent cn)) lo])))
         pairs (for [r rels]
                 (let [[k v] (cond (and (= :rel (:t r)) (= :eq (:op r)) (dirs (:name (:l r)))) [(:l r) (:r r)]
                                   (and (= :rel (:t r)) (= :eq (:op r)) (dirs (:name (:r r)))) [(:r r) (:l r)]
+                                  (cond-key r) (cond-key r)
                                   :else (fail ctx (str "SEARCH ALL: WHEN must be KEY = value conditions joined by AND, keys of "
                                                        (:name t) ": " (str/join ", " order))))]
                   [k v (= :desc (dirs (:name k)))]))]
