@@ -1015,6 +1015,15 @@
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
 
 (deftest data-clauses
+  (testing "USAGE INDEX on a group applies to its elementary items"
+    (is (= "4 7\n"
+           (run-src (free-program ["01 G USAGE IS INDEX." "  02 I1." "  02 I2 USAGE INDEX."]
+                                  "    SET I1 TO 4 SET I2 TO 7 SET I1 I2 UP BY 0"
+                                  "    IF I1 = 4 AND I2 = 7 DISPLAY \"4 7\".")))))
+  (testing "a period in a value list is a decimal point, not the end of the entry"
+    (is (= "Y\n"
+           (run-src (free-program ["77 N PIC 9V99 VALUE .11." "    88 C VALUE .01, .11, .21 .81."]
+                                  "    IF C DISPLAY \"Y\".")))))
   (testing "SIGN LEADING / TRAILING, SEPARATE or not, also inherited from a group"
     (is (= "-05|05-|p5|-3\n-04 -04 +01 Y\n"
            (run-src (free-program ["01 G1." "  05 L PIC S99 SIGN LEADING SEPARATE CHARACTER."

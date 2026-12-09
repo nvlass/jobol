@@ -107,15 +107,16 @@
   (let [n (nodes id)
         kids (:children n)]
     (if (or (seq kids) (zero? id))
-      (do (when (:pic n) (fail (str "Group item " (:name n) " cannot have a PICTURE") {:name (:name n)}))
+      (do (when (and (:pic n) (not (:index n))) (fail (str "Group item " (:name n) " cannot have a PICTURE") {:name (:name n)}))
           (loop [[k & ks] kids, nodes nodes, cur offset, done []]
             (if (nil? k)
-              (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
+              (-> (update nodes id merge {:offset offset :size (- cur offset) :kind :group})
+                  (update id dissoc :pic :index))
               (let [nodes (reduce (fn [nodes clause]
                                     (if (and (clause n) (not (clause (nodes k))))
                                       (assoc-in nodes [k clause] (clause n))
                                       nodes))
-                                  nodes [:usage :sign])
+                                  nodes (if (:index n) [:usage :sign :pic :index] [:usage :sign]))
                     kn (nodes k)
                     fd-sibling (when (:fd kn) (some #(when (= (:fd kn) (:fd (nodes %))) %) done))
                     start (cond (:redefines kn) (sibling-offset nodes done (:redefines kn))

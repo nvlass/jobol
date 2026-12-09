@@ -85,7 +85,8 @@ fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
 linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
-data-entry = level (WORD | <'FILLER'>)? data-clause* <'.'>
+(* A separator period is followed by a space, so VALUE .01, .11 is one entry with two values. *)
+data-entry = level (WORD | <'FILLER'>)? data-clause* <#'\.(?!\S)'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
 <data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | renames
 
