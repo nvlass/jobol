@@ -21,6 +21,17 @@ COBOL has hundreds of reserved words and allows hyphens in names, so `MOVE-COUNT
 
 A consequence: every keyword the grammar knows is reserved. If an old program uses, say, `COUNT` as a data name, it fails to parse, exactly as it would on a modern compiler.
 
+## Parsing in chunks
+
+instaparse remembers every rule it tried at every position until the parse ends: a few KB per character of source, so a 12,000-line program needed about 3 GB. `jobol.parser` therefore parses big programs in pieces (`parse-chunked`), and memory then depends only on the largest piece:
+
+1. A scanner cuts the preprocessed text into units, each ending at a period followed by whitespace, outside literals. That is the same period that ends a data entry or a sentence in the grammar, and nothing in COBOL carries across one.
+2. Units are labelled by their first words: data entries (a level number, in the DATA DIVISION), procedure code (after `PROCEDURE DIVISION`, outside `DECLARATIVES`), and the frame (everything else). Runs of entries or procedure code become chunks of about `*chunk-chars*` (2000) characters.
+3. The frame is parsed with the chunks turned into spaces. Every body in the grammar is optional, so it is still a valid program, and no position moves. Each chunk is parsed on its own, with the start rule `entries` or `proc-part`, and its spans are moved to where it sits in the text.
+4. The chunks' nodes are spliced into the frame's tree. Data entries go into the FD, SD or section before them; procedure code goes into its PROCEDURE DIVISION, where a paragraph after a section goes into the section, as the whole grammar would put it.
+
+The result is the tree a whole-program parse gives, spans included, so the AST and line numbers are the same. A failure is the first one in the text, positioned in the whole text. `clojure -M:parse-bench check` compares both ways on every example and NIST program; `clojure -M:parse-bench [synthetic|real]` measures time and memory, with `whole` to measure the old way.
+
 ## Storage
 
 Each program has one `byte[] WS` holding all of its data: WORKING-STORAGE, file records, and `RETURN-CODE`. Every data item is an offset and a size in it, so group moves, `REDEFINES` and `OCCURS` behave exactly as in COBOL: a group is just a range of bytes.

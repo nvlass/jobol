@@ -100,13 +100,12 @@ No test fails, and every program runs to the end of its report. Some ST programs
 
 ## Next steps (roughly by value)
 
-1. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
-2. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
-3. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
-4. **EBCDIC** data files, for data that comes straight off a mainframe.
-5. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18.
-6. **Files, remaining:** `READ PREVIOUS`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
-7. **Diagnostics:** semantic checks with source spans.
+1. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
+2. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
+3. **EBCDIC** data files, for data that comes straight off a mainframe.
+4. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18.
+5. **Files, remaining:** `READ PREVIOUS`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
+6. **Diagnostics:** semantic checks with source spans.
 
 ## License
 

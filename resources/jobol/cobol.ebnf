@@ -6,6 +6,9 @@
 (* Several programs may share a source file. A program that starts before the one above it has
    its END PROGRAM is contained in it; its END PROGRAM then comes after the outer one's code. *)
 compilation-unit = (program | end-program)+
+(* jobol.parser parses long runs of data entries and procedure code separately, starting from these. *)
+entries = data-entry*
+proc-part = sentence* paragraph* section*
 program = id-division env-division? data-division? proc-division end-program?
 
 (* ---------- IDENTIFICATION ---------- *)

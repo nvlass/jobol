@@ -7,6 +7,7 @@
           :extra-paths ["."]}
   :jobol {:main-opts ["-m" "jobol.main"]}
   :nist {:extra-paths ["nist"] :jvm-opts ["-Xmx3g"] :main-opts ["-m" "jobol.nist"]}
+  :parse-bench {:extra-paths ["nist"] :jvm-opts ["-Xmx5g"] :main-opts ["-m" "jobol.parse-bench"]}
   :test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/url "https://github.com/cognitect-labs/test-runner"
