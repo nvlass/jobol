@@ -838,6 +838,26 @@
   (let [^bytes ws (.get (.getField (.programClass p) "WS") nil)]
     (str/join " " (map #(format "%02X" (bit-and % 0xFF)) (take (- to from) (drop from ws))))))
 
+(deftest nucleus-corners
+  (testing "a group moves as alphanumeric bytes into numeric and edited receivers, without conversion or editing"
+    (is (= "12|123ABC \n"
+           (run-src (free-program ["01 G." "   05 GA PIC X(3) VALUE \"123\"." "   05 GB PIC XXX VALUE \"ABC\"."
+                                   "01 N PIC 99." "01 E PIC 0XXXXX0."]
+                                  "    MOVE G TO N MOVE G TO E DISPLAY N \"|\" E.")))))
+  (testing "insertion characters in a suppressed field take the fill character"
+    (is (= "-***42|    5|0000012\n"
+           (run-src (free-program ["01 X PIC -*B*99." "01 Y PIC Z/ZZ9." "01 Z PIC 0009999."]
+                                  "    MOVE -42 TO X MOVE 5 TO Y MOVE 12 TO Z DISPLAY X \"|\" Y \"|\" Z.")))))
+  (testing "REMAINDER uses the quotient truncated, even when it is stored ROUNDED"
+    (is (= "0.315|0.00590\n"
+           (run-src (free-program ["01 Q PIC 9V999." "01 R PIC 9V9(5)."]
+                                  "    DIVIDE 10 INTO 3.1459 GIVING Q ROUNDED REMAINDER R DISPLAY Q \"|\" R.")))))
+  (testing "INSPECT sees a signed DISPLAY item's digits, and keeps its sign"
+    (is (= "00|01|-12347\n"
+           (run-src (free-program ["01 S PIC S9(5) VALUE -12345." "01 C1 PIC 99 VALUE 0." "01 C2 PIC 99 VALUE 0."]
+                                  "    INSPECT S TALLYING C1 FOR ALL \"-\" C2 FOR ALL \"5\""
+                                  "    INSPECT S REPLACING ALL \"5\" BY \"7\" DISPLAY C1 \"|\" C2 \"|\" S."))))))
+
 (deftest packed-and-binary-storage
   (let [p (cob/load-source (free-program ["01 P PIC S9(5)V99 COMP-3 VALUE 123.45."
                                           "01 N PIC S9(3) PACKED-DECIMAL VALUE -7."
