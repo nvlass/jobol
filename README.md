@@ -66,17 +66,17 @@ Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDI
 
 | Module | Programs | Compile | All tests pass | Tests passed | Tests failed |
 |---|---:|---:|---:|---:|---:|
-| NC (nucleus) | 95 | 93 | 83 | 4344 | 8 |
-| SQ (sequential files) | 85 | 85 | 69 | 489 | 6 |
-| RL (relative files) | 35 | 35 | 31 | 1826 | 1 |
-| IX (indexed files) | 42 | 42 | 29 | 465 | 41 |
+| NC (nucleus) | 95 | 95 | 85 | 4356 | 8 |
+| SQ (sequential files) | 85 | 85 | 74 | 499 | 0 |
+| RL (relative files) | 35 | 35 | 32 | 1827 | 0 |
+| IX (indexed files) | 42 | 42 | 34 | 477 | 29 |
 | ST (sort/merge) | 40 | 40 | 26 | 270 | 9 |
-| SM (COPY, REPLACE) | 17 | 15 | 10 | 268 | 2 |
-| IC (CALL) | 47 | 42 | 19 | 220 | 1 |
+| SM (COPY, REPLACE) | 17 | 17 | 14 | 290 | 0 |
+| IC (CALL) | 47 | 47 | 24 | 246 | 0 |
 | IF (intrinsic functions) | 45 | 45 | 42 | 732 | 0 |
-| **All** | **406** | **397** | **309** | **8614** | **68** |
+| **All** | **406** | **406** | **331** | **8697** | **46** |
 
-36 of the IX failures are in four programs (IX207A, IX208A, IX216A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. Many "M" programs (IF401M–IF403M, NC302M, SQ302M and others) only check that a compiler flags obsolete or nonstandard features; they compile and run but produce no report. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
+23 of the IX failures are in IX208A, which gets INVALID KEY while creating its files. Many "M" programs (IF401M–IF403M, NC302M, SQ302M and others) only check that a compiler flags obsolete or nonstandard features; they compile and run but produce no report. Every program now compiles; the harness ranks compile errors by how many programs they block, should any come back.
 
 ## Documentation
 
@@ -100,7 +100,7 @@ Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDI
 
 ## Next steps (roughly by value)
 
-1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): `SAME AREA` and multiple-file tapes (3); `GLOBAL` and nested-program scoping (3), `EXTERNAL` files.
+1. **What blocks the most NIST programs** (`clojure -M:nist` prints the current ranking): `SAME AREA` and multiple-file tapes (3); a few single nucleus failures.
 2. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
 3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
 4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).

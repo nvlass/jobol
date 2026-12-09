@@ -673,6 +673,43 @@
                                     [(str "END PROGRAM " id ".")]))
                           specs))))
 
+(defn- free-source [& lines] (str/join "\n" (cons ">>SOURCE FORMAT FREE" lines)))
+
+(deftest nested-programs
+  (testing "a contained program sees its ancestors' GLOBAL items, unless it declares the name itself"
+    (is (= "B2|OWN\nB2|7\n"
+           (run-src (free-source
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. OUTER." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                     "01 G IS GLOBAL." "   05 G-X PIC XX VALUE \"A1\"." "01 H PIC 9 GLOBAL VALUE 5."
+                     "PROCEDURE DIVISION." "    CALL \"INNER\" DISPLAY G-X \"|\" H STOP RUN."
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. INNER." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                     "01 H PIC XXX VALUE \"OWN\"."
+                     "PROCEDURE DIVISION." "    CALL \"DEEPER\" DISPLAY G-X \"|\" H GOBACK."
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. DEEPER."
+                     "PROCEDURE DIVISION." "    MOVE \"B2\" TO G-X MOVE 7 TO H GOBACK."
+                     "END PROGRAM DEEPER." "END PROGRAM INNER." "END PROGRAM OUTER.")))))
+  (testing "a GLOBAL file is shared, and its I/O errors in a contained program run USE GLOBAL"
+    (let [path (temp-path ".dat")]
+      (is (= "USE 10|1\n"
+             (run-src (free-source
+                       "IDENTIFICATION DIVISION." "PROGRAM-ID. OUTER." "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION."
+                       "FILE-CONTROL." (str "    SELECT OPTIONAL F ASSIGN TO \"" path "\" FILE STATUS IS FS.")
+                       "DATA DIVISION." "FILE SECTION." "FD F GLOBAL." "01 R PIC X."
+                       "WORKING-STORAGE SECTION." "01 FS PIC XX." "01 N PIC 9 GLOBAL VALUE 0."
+                       "PROCEDURE DIVISION." "DECLARATIVES." "D SECTION." "    USE GLOBAL AFTER ERROR PROCEDURE ON INPUT."
+                       "D1. DISPLAY \"USE \" FS \"|\" WITH NO ADVANCING ADD 1 TO N." "END DECLARATIVES."
+                       "M SECTION." "M1. CALL \"INNER\" DISPLAY N STOP RUN."
+                       "IDENTIFICATION DIVISION." "PROGRAM-ID. INNER."
+                       "PROCEDURE DIVISION." "    OPEN INPUT F READ F CLOSE F GOBACK."
+                       "END PROGRAM INNER." "END PROGRAM OUTER."))))))
+  (testing "IS INITIAL: each CALL starts from the initial values"
+    (is (= "1\n1\n"
+           (run-src (free-source
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. MAIN." "PROCEDURE DIVISION." "    CALL \"CNT\" CALL \"CNT\" STOP RUN."
+                     "END PROGRAM MAIN."
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. CNT IS INITIAL PROGRAM." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                     "01 N PIC 9 VALUE 0." "PROCEDURE DIVISION." "    ADD 1 TO N DISPLAY N GOBACK." "END PROGRAM CNT."))))))
+
 (deftest call-and-linkage
   (testing "BY REFERENCE shares the caller's storage, BY CONTENT passes a copy, groups keep their layout"
     (is (= "ADA-X|7|BOB|+0003\n"
@@ -714,6 +751,25 @@
                                ["    MOVE \"ZZ\" TO S-X ADD 10 TO S-N GOBACK."]]
                               ["SHOW" ["01 EXT-T1 IS EXTERNAL PIC X(6)."] nil nil
                                ["    DISPLAY EXT-T1(1:2) GOBACK."]])))))
+  (testing "an EXTERNAL file is one file, with one record area, for every program that declares it"
+    (let [path (temp-path ".dat")
+          sel (str "SELECT F ASSIGN TO \"" path "\".")
+          prog (fn [id ws proc]
+                 (concat ["IDENTIFICATION DIVISION." (str "PROGRAM-ID. " id ".") "ENVIRONMENT DIVISION."
+                          "INPUT-OUTPUT SECTION." "FILE-CONTROL." sel "DATA DIVISION." "FILE SECTION."
+                          "FD F IS EXTERNAL." "01 R PIC XX." "WORKING-STORAGE SECTION."]
+                         ws ["PROCEDURE DIVISION."] proc [(str "END PROGRAM " id ".")]))]
+      (is (= "AB|CD\n"
+             (run-src (apply free-source
+                             (concat (prog "MAIN" ["01 A PIC XX."]
+                                           ["    OPEN OUTPUT F MOVE \"AB\" TO R WRITE R CALL \"SUB\" CLOSE F"
+                                            "    OPEN INPUT F READ F MOVE R TO A READ F DISPLAY A \"|\" R STOP RUN."])
+                                     (prog "SUB" [] ["    MOVE \"CD\" TO R WRITE R GOBACK."]))))))))
+  (testing "a LINKAGE 01 that REDEFINES another shares the caller's argument"
+    (is (= "4\n"
+           (run-src (programs ["MAIN" ["01 A PIC 9 VALUE 4." "01 B PIC 9."] nil nil ["    CALL \"SUB\" USING A B DISPLAY B."]]
+                              ["SUB" [] ["01 L-A PIC 9." "01 L-A1 REDEFINES L-A PIC 9." "01 L-B PIC 9."] "L-A L-B"
+                               ["    MOVE L-A1 TO L-B GOBACK."]])))))
   (testing "a program with a LINKAGE SECTION also runs on its own, on its own storage"
     (let [p (cob/load-source (programs ["DOUBLE" [] ["01 L-N PIC 99."] "L-N" ["    COMPUTE L-N = L-N * 2."]]))]
       (cob/run p {:l-n 21})
@@ -1469,5 +1525,5 @@
     (testing "statement verbs are summarized"
       (is (re-find #"Expected .*\bOF\b.*, a statement$" (nth (msg (free-program ["01 A PIC 9."] "    MOVE 1 TO A 2.")) 2))))
     (testing "a construct jobol does not support yet"
-      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3) GLOBAL."] "    GOBACK.")) 2)
-                            "GLOBAL is not supported yet")))))
+      (is (str/starts-with? (nth (msg (free-source "IDENTIFICATION DIVISION." "PROGRAM-ID. T IS RECURSIVE." "PROCEDURE DIVISION." "    GOBACK.")) 2)
+                            "RECURSIVE is not supported yet")))))

@@ -204,6 +204,18 @@ public final class CobFile {
         return status == 0 ? 7 : status;
     }
 
+    private static final Map<String, CobFile> SHARED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // An EXTERNAL file: one file connector per name for the whole run, shared by every program that declares it.
+    public static CobFile shared(CobFile fresh, String name) {
+        return SHARED.computeIfAbsent(name, k -> fresh);
+    }
+
+    // The end of the run closes the shared files; a program's own CANCEL or reset leaves them open.
+    public static void closeShared() {
+        for (CobFile f : SHARED.values()) f.closeQuietly();
+    }
+
     public void closeQuietly() {
         if (mode != 0) close();
     }

@@ -3,15 +3,16 @@
    Every quoted keyword like 'MOVE' is rewritten by jobol.parser into a word-boundary regex, and the
    set of such keywords becomes the reserved-word list that WORD (user-defined names) must avoid. *)
 
-(* Several programs may share a source file. A contained (nested) program is accepted too, but it
-   becomes an ordinary separate program: its END PROGRAM may then come after the outer one's code. *)
-compilation-unit = (program | <end-program>)+
-program = id-division env-division? data-division? proc-division <end-program>?
+(* Several programs may share a source file. A program that starts before the one above it has
+   its END PROGRAM is contained in it; its END PROGRAM then comes after the outer one's code. *)
+compilation-unit = (program | end-program)+
+program = id-division env-division? data-division? proc-division end-program?
 
 (* ---------- IDENTIFICATION ---------- *)
 
 id-division = <('IDENTIFICATION' | #'ID(?=\s+DIVISION)') 'DIVISION' '.'> program-id <id-paragraph>*
-program-id = <'PROGRAM-ID' '.'?> (WORD | string-lit) <'.'?>
+program-id = <'PROGRAM-ID' '.'?> (WORD | string-lit) program-attrs? <'.'?>
+program-attrs = <'IS'?> ('INITIAL' | 'COMMON')+ <'PROGRAM'?>
 id-paragraph = ('AUTHOR' | 'INSTALLATION' | 'DATE-WRITTEN' | 'DATE-COMPILED' | 'SECURITY' | 'REMARKS') '.'? comment-entry
 comment-entry = #'(?s)(?:(?!\b(?:AUTHOR|INSTALLATION|DATE-WRITTEN|DATE-COMPILED|SECURITY|REMARKS)\b|\b(?:ENVIRONMENT|DATA|PROCEDURE)\s+DIVISION\b).)*'
 
@@ -67,7 +68,10 @@ file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 data-division = <'DATA' 'DIVISION' '.'> file-section? (storage-section | linkage-section)*
 file-section = <'FILE' 'SECTION' '.'> (fd | sd)*
-fd = <'FD'> WORD (record-varying | record-range | linage | <fd-clause>)* <'.'> data-entry*
+fd = <'FD'> WORD (record-varying | record-range | linage | fd-external | fd-global | <fd-clause>)* <'.'> data-entry*
+fd-external = <'IS'? 'EXTERNAL'>
+fd-global = <'IS'? 'GLOBAL'>
+global = <'IS'? 'GLOBAL'>
 sd = <'SD'> WORD (record-varying | record-range | <fd-clause>)* <'.'> data-entry*
 record-varying = <'RECORD' 'IS'? 'VARYING' 'IN'? 'SIZE'?> varying-from? varying-to? <'CHARACTERS'?> depending?
 record-range = <'RECORD' 'CONTAINS'?> varying-from varying-to <'CHARACTERS'?>
@@ -90,7 +94,7 @@ linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 (* A separator period is followed by a space, so VALUE .01, .11 is one entry with two values. *)
 data-entry = level (WORD | <'FILLER'>)? data-clause* <#'\.(?!\S)'>
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
-<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | renames
+<data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | global | renames
 
 picture = <('PIC' | 'PICTURE') 'IS'?> pic-string
 (* A period belongs to the picture unless a space follows it, so in PIC 999.. the first one does. *)
@@ -122,14 +126,15 @@ proc-division = <'PROCEDURE' 'DIVISION'> proc-using? <'.'> declaratives? sentenc
 proc-using = <'USING'> (<'BY'? ('REFERENCE' | 'VALUE')>? WORD)+
 declaratives = <'DECLARATIVES' '.'> decl-section+ <'END' 'DECLARATIVES' '.'>
 decl-section = proc-word <'SECTION' '.'> use sentence* paragraph*
-use = <'USE' 'GLOBAL'? 'AFTER' 'STANDARD'? ('ERROR' | 'EXCEPTION') 'PROCEDURE' 'ON'?> (use-mode | WORD+) <'.'>
+use = <'USE'> use-global? <'AFTER' 'STANDARD'? ('ERROR' | 'EXCEPTION') 'PROCEDURE' 'ON'?> (use-mode | WORD+) <'.'>
+use-global = <'GLOBAL'>
 use-mode = 'INPUT' | 'OUTPUT' | 'I-O' | 'EXTEND'
 section = proc-word <'SECTION' '.'> sentence* paragraph*
 paragraph = proc-word <'.'> sentence*
 (* Paragraph and section names may be all digits: GO TO 3 4 5 DEPENDING ON N. *)
 <proc-word> = WORD | #'[0-9]+(?![0-9A-Z-])'
 sentence = statement+ <'.'> | <'.'>
-end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
+end-program = <'END' 'PROGRAM'> (WORD | string-lit) <'.'>
 
 <statement> = display | display-screen | accept | accept-from | accept-screen | move | move-corr | initialize | set-true | set-to | set-switch | set-by
             | search | search-all

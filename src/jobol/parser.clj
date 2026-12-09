@@ -44,8 +44,7 @@
 
 (def ^:private unsupported
   "Words that start something jobol does not support yet; a parse that fails at one of them says so."
-  #{"ALTER" "ENTRY" "GLOBAL" "EXTERNAL" "GENERATE"
-    "INITIATE" "TERMINATE" "EXEC" "ALSO" "COMMON" "RECURSIVE" "SCREEN"})
+  #{"ENTRY" "GENERATE" "INITIATE" "TERMINATE" "EXEC" "RECURSIVE" "SCREEN"})
 
 (def ^:private statement-verbs
   #{"ACCEPT" "ADD" "CALL" "CANCEL" "CLOSE" "COMPUTE" "CONTINUE" "DELETE" "DISPLAY" "DIVIDE" "EVALUATE"

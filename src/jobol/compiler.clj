@@ -35,11 +35,14 @@
   ([src opts]
    (let [options (options/resolve-options (:options opts))
          ast (source->ast src opts)
-         gen #(codegen/generate % {:source-file (some-> (:file opts) io/file .getName) :options options})]
+         gen (fn [a ancestors] (codegen/generate a {:source-file (some-> (:file opts) io/file .getName) :options options
+                                                    :ancestors ancestors}))]
      (with-warnings (:warnings ast)
        (fn []
          (let [asts (cons (dissoc ast :subprograms) (:subprograms ast))
-               programs (mapv gen asts)
+               by-id (into {} (map (juxt :program-id identity) asts))
+               ancestors (fn [a] (vec (take-while some? (rest (iterate (comp by-id :parent) a)))))
+               programs (mapv #(gen % (ancestors %)) asts)
                calls (set (for [x (tree-seq coll? seq asts)
                                 :when (and (map? x) (= :call (:op x)) (= :str (:t (:target x))))]
                             (codegen/class-name (:v (:target x)))))]

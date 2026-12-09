@@ -127,14 +127,39 @@
   each LINKAGE 01 has a static (L$id, LO$id) pointer pair, aimed at the program's own WS when not called.
   An EXTERNAL 01 has one too, aimed at the run's shared storage for that name."
   [ctx n]
-  (let [root (level-01 ctx n)]
-    (if (or (:linkage root) (:external root))
+  (let [nodes (:nodes (:data ctx))
+        own (level-01 ctx n)
+        ;; a 01 that REDEFINES another uses its storage, which for LINKAGE is the caller's argument
+        root (loop [r own]
+               (if-let [t (and (:redefines r) (first (filter #(and (= 0 (:parent %)) (= (:redefines r) (:name %))
+                                                                   (= (boolean (:linkage r)) (boolean (:linkage %))))
+                                                              nodes)))]
+                 (recur t)
+                 r))
+        n (if (= root own) n (assoc n :offset (+ (:offset n) (- (:offset root) (:offset own)))))
+        m (mv ctx)]
+    (cond
+      ;; a GLOBAL item of a containing program: that program's own storage
+      (:global-link root)
+      (let [{:keys [cls offset ptr]} (:global-link root)
+            rel (- (:offset n) (:offset root))]
+        (if ptr
+          (do (.visitFieldInsn m Opcodes/GETSTATIC cls (str "L$" ptr) "[B")
+              (.visitFieldInsn m Opcodes/GETSTATIC cls (str "LO$" ptr) "I")
+              (push-int ctx rel)
+              (insn ctx Opcodes/IADD))
+          (do (.visitFieldInsn m Opcodes/GETSTATIC cls "WS" "[B")
+              (push-int ctx (+ offset rel)))))
+
+      (or (:linkage root) (:external root))
       (let [m (mv ctx)]
         (.visitFieldInsn m Opcodes/GETSTATIC (:cls ctx) (str "L$" (:id root)) "[B")
         (.visitFieldInsn m Opcodes/GETSTATIC (:cls ctx) (str "LO$" (:id root)) "I")
         (when (not= n root)
           (push-int ctx (- (:offset n) (:offset root)))
           (insn ctx Opcodes/IADD)))
+
+      :else
       (do (push-mem ctx)
           (push-int ctx (:offset n))))))
 
@@ -695,8 +720,18 @@
   run aborts unless the program declared a FILE STATUS. Returns the local holding the status."
   [ctx file threshold op]
   (let [st (new-local ctx :int)
-        {:keys [by-file by-mode]} (:declaratives ctx)
-        own (by-file (:name file))
+        {:keys [by-file by-mode global]} (:declaratives ctx)
+        ;; USE GLOBAL sections of containing programs apply when this program has none of its own
+        remote (fn [k] (fn [g] (some-> (get-in g [k]) (update-vals #(assoc % :cls (:cls g))))))
+        own (or (by-file (:name file)) (some #(get ((remote :by-file) %) (:name file)) global))
+        by-mode (merge (apply merge (map (remote :by-mode) (reverse global))) by-mode)
+        gen-use (fn [target]
+                  (if (string? target)
+                    (gen-call ctx target nil)
+                    (do (push-int ctx (:first target))
+                        (push-int ctx (:last target))
+                        (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC (:cls target) "run$" "(II)I" false)
+                        (insn ctx Opcodes/POP))))
         fallback #(when-not (:status file) (gen-check ctx file st threshold op))]
     (var-insn ctx Opcodes/ISTORE st)
     (when-let [sref (:status file)]
@@ -710,7 +745,7 @@
         (push-int ctx threshold)
         (jump ctx Opcodes/IF_ICMPLT done)
         (if own
-          (gen-call ctx own nil)
+          (gen-use own)
           (let [mode (new-local ctx :int)]
             (push-file ctx file)
             (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE "lastOpenMode" "()I" false)
@@ -720,13 +755,18 @@
                 (var-insn ctx Opcodes/ILOAD mode)
                 (push-int ctx ({:input 1 :output 2 :extend 3 :i-o 4} m))
                 (jump ctx Opcodes/IF_ICMPNE next-mode)
-                (gen-call ctx section nil)
+                (gen-use section)
                 (jump ctx Opcodes/GOTO done)
                 (mark ctx next-mode)))
             (fallback)))
         (mark ctx done))
       (fallback))
     st))
+
+(defn- push-area
+  "Pushes (byte[] mem, int offset) of a file's record area, which an EXTERNAL file shares with other programs."
+  [ctx area]
+  (push-base ctx ((:nodes (:data ctx)) (:first-record area))))
 
 (defn- emit-path [ctx file]
   (let [a (:assign (:sel file))]
@@ -737,7 +777,7 @@
             (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC FILE "external" (str "(" STR ")" STR) false))
       :else (fail ctx (str "SELECT " (:name file) " has no ASSIGN")))))
 
-(declare gen-stmts gen-store-int)
+(declare gen-stmts gen-store-int class-name)
 
 (defn- invoke-file [ctx method desc]
   (.visitMethodInsn (mv ctx) Opcodes/INVOKEVIRTUAL FILE method desc false))
@@ -848,8 +888,7 @@
         by-key (and (#{:relative :indexed} org)
                     (or (= access :random) (and (= access :dynamic) (not next))))]
     (push-file ctx file)
-    (push-mem ctx)
-    (push-int ctx (:offset area))
+    (push-area ctx area)
     (push-int ctx (if by-key 1 0))
     (push-int ctx (if key (key-index ctx file key) 0))
     (push-relative-key ctx file)
@@ -931,8 +970,7 @@
     (when-not (#{:relative :indexed} (:org (:sel file)))
       (fail ctx (str "DELETE needs a RELATIVE or INDEXED file, " (:name file) " is sequential")))
     (push-file ctx file)
-    (push-mem ctx)
-    (push-int ctx (:offset (:area file)))
+    (push-area ctx (:area file))
     (push-relative-key ctx file)
     (invoke-file ctx "delete" "([BII)I")
     (gen-io-result ctx file "DELETE" (key-phrases s))))
@@ -945,8 +983,7 @@
       (fail ctx (str "START needs a RELATIVE or INDEXED file, " (:name file) " is sequential")))
     (when-not op (fail ctx "START supports KEY =, >, >= (NOT <)"))
     (push-file ctx file)
-    (push-mem ctx)
-    (push-int ctx (:offset (:area file)))
+    (push-area ctx (:area file))
     (push-int ctx op)
     (let [[idx len] (if (and key (= org :indexed)) (start-key ctx file key) [0 Integer/MAX_VALUE])]
       (push-int ctx idx)
@@ -1817,7 +1854,7 @@
   "run$(start, end): runs paragraph methods from start; returns 0 when the one numbered end falls off its
   end (a PERFORM's range is done), GOBACK when the program ends."
   [^ClassWriter cw cls procs]
-  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "run$" "(II)I" nil nil)
+  (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run$" "(II)I" nil nil)
         ctx {:mv m :cls cls}
         [P R] [2 3]
         main-last (or (:id (last (remove :declarative procs))) -1)
@@ -1873,15 +1910,25 @@
     (.visitMaxs m 0 0)
     (.visitEnd m)))
 
+(defn- global-declaratives
+  "A containing program's USE GLOBAL sections: {:cls .. :by-file {file {:first :last}} :by-mode {mode ..}}."
+  [anc]
+  (let [secs (section-table (flatten-procs (:procedure anc)))
+        decls (filter (comp :global :use) (:declaratives (:procedure anc)))]
+    {:cls (class-name (:program-id anc))
+     :by-file (into {} (for [s decls, f (:files (:use s))] [f (secs (:section s))]))
+     :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode] [mode (secs (:section s))]))}))
+
 (defn- gen-procedures
   "body() runs the procedure division: run$(0, none) when it has paragraphs to run."
-  [^ClassWriter cw cls d files sorts procedure]
+  [^ClassWriter cw cls d files sorts procedure ancestors]
   (let [procs (flatten-procs procedure)
         decls (:declaratives procedure)
         ctx {:cls cls :data d :files files :sorts sorts :procs procs :sections (section-table procs)
              :declaratives {:by-file (into {} (for [s decls, f (:files (:use s))] [f (:section s)]))
                             :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode]
-                                                [mode (:section s)]))}}
+                                                [mode (:section s)]))
+                            :global (mapv global-declaratives ancestors)}}
         alterable (into (sorted-set)
                         (for [s (tree-seq coll? seq procedure) :when (and (map? s) (= :alter (:op s))), {:keys [from]} (:pairs s)]
                           (:first (find-proc ctx from))))
@@ -1946,6 +1993,9 @@
                                (cons {:ref (:record-key sel)} (:alternate-keys sel))))]
                [nm {:field (str "F$" i) :name nm :sel sel :area area :status (:status sel)
                     :varying (get-in ast [:varying nm])
+                    :shared-key (cond ((:external-fds ast #{}) nm) (str "FD " nm)
+                                      ((:global-fds ast #{}) nm) (str "GLOBAL " (:program-id ast) " " nm)
+                                      :else (get-in ast [:imported-files nm]))
                     :linage (get-in ast [:linage nm])
                     :key-ids (mapv :id keys) :key-specs (vec (mapcat :spec keys))}])))
           selects)))
@@ -2014,13 +2064,76 @@
               *options* (or (:options opts) (options/defaults))]
       (generate* ast opts))))
 
-(defn- generate* [ast {:keys [source-file]}]
-  (let [entries (:data ast)
-        d (assoc (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
-                                 entries
-                                 (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}]))
-                               {:edit-header (get-in ast [:special :edit-header])})
-                 :special (:special ast))
+(defn- program-data [ast]
+  (let [entries (:data ast)]
+    (assoc (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
+                           entries
+                           (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}]))
+                         {:edit-header (get-in ast [:special :edit-header])})
+           :special (:special ast))))
+
+(defn- entry-trees
+  "Data entries grouped by 01/77 item: [[01-entry & its subordinates] ..]."
+  [entries]
+  (reduce (fn [acc e]
+            (if (or (empty? acc) (#{1 77} (:level e)))
+              (conj acc [e])
+              (update acc (dec (count acc)) conj e)))
+          [] entries))
+
+(defn- import-globals
+  "Adds the GLOBAL data items and files of the containing programs (nearest first) that this program
+  does not declare itself. Imported 01s keep :global-from, the program whose storage they are."
+  [ast ancestors]
+  (reduce
+   (fn [ast anc]
+     (let [pid (:program-id anc)
+           taken (set (concat (keep (comp :name first) (entry-trees (:data ast))) (map :name (:files ast))))
+           trees (entry-trees (:data anc))
+           gfiles (for [f (:files anc) :when (and ((:global-fds anc #{}) (:name f)) (not (taken (:name f))))] f)
+           gnames (set (map :name gfiles))
+           tree-of (fn [nm] (first (filter (fn [t] (some #(= nm (:name %)) t)) trees)))
+           pick (for [t trees
+                      :let [root (first t)]
+                      :when (and (:name root) (not (taken (:name root)))
+                                 (or (:global root) (gnames (:fd root))))]
+                  t)
+           ;; a GLOBAL file's FILE STATUS item comes along, as the I/O statements set it
+           status-trees (for [f gfiles :let [t (some-> (:status f) :name tree-of)]
+                              :when (and t (not (taken (:name (first t)))))]
+                          t)
+           imported (distinct (concat pick status-trees))
+           strip #(dissoc % :linkage :external :ext-key :global)]
+       (-> ast
+           (update :data #(vec (concat % (mapcat (fn [t] (cons (assoc (strip (first t)) :global-from pid)
+                                                                (map strip (rest t))))
+                                                  imported))))
+           (update :files #(vec (concat % gfiles)))
+           (update :fds #(vec (concat % (map :name gfiles))))
+           (update :varying merge (select-keys (:varying anc) gnames))
+           (update :imported-files merge (into {} (for [nm gnames] [nm (str "GLOBAL " pid " " nm)]))))))
+   ast ancestors))
+
+(defn- link-globals
+  "Points each imported 01 at its owner's storage: {:cls :offset} in the owner's WS, or :ptr, the
+  owner's pointer pair, when the owner's item is LINKAGE or EXTERNAL."
+  [d ancestors]
+  (let [owners (into {} (for [a ancestors] [(:program-id a) (delay (program-data a))]))]
+    (update d :nodes
+            (fn [nodes]
+              (mapv (fn [n]
+                      (if-let [pid (and (= 0 (:parent n)) (:global-from n))]
+                        (let [on (first (filter #(and (= 0 (:parent %)) (= (:name n) (:name %)) (= (:fd n) (:fd %)))
+                                                (:nodes @(owners pid))))]
+                          (assoc n :global-link {:cls (class-name pid) :offset (:offset on)
+                                            :ptr (when (or (:linkage on) (:external on)) (:id on))}))
+                        n))
+                    nodes)))))
+
+(defn- generate* [ast {:keys [source-file ancestors]}]
+  (let [ancestors (map special-setup ancestors)
+        ast (import-globals ast ancestors)
+        d (link-globals (program-data ast) ancestors)
         cls (class-name (:program-id ast))
         linkage (filter #(or (:linkage %) (and (:external %) (= 0 (:parent %)))) (rest (:nodes d)))
         using (vec (for [nm (:using (:procedure ast))
@@ -2042,8 +2155,8 @@
     (doseq [sf (vals sorts)]
       (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (:field sf) (str "L" SORT ";") nil nil)))
     (doseq [n linkage]
-      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "L$" (:id n)) "[B" nil nil))
-      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "LO$" (:id n)) "I" nil nil)))
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) (str "L$" (:id n)) "[B" nil nil))
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) (str "LO$" (:id n)) "I" nil nil)))
 
     (let [m (.visitMethod cw Opcodes/ACC_STATIC "<clinit>" "()V" nil nil)
           ctx {:mv m :cls cls}]
@@ -2070,6 +2183,9 @@
               (insn ctx Opcodes/DUP)
               (push-int ctx (dec (long (Math/pow 10 digits))))
               (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "relativeKeyMax" "(I)V" false))))
+        (when-let [k (:shared-key f)]
+          (ldc ctx k)
+          (.visitMethodInsn m Opcodes/INVOKESTATIC FILE "shared" (str "(L" FILE ";" STR ")L" FILE ";") false))
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field f) (str "L" FILE ";")))
       (doseq [sf (vals sorts)]
         (.visitTypeInsn m Opcodes/NEW SORT)
@@ -2086,7 +2202,7 @@
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "closeFiles" "()V" nil nil)
           ctx {:mv m :cls cls :files files}]
       (.visitCode m)
-      (doseq [f (vals files)]
+      (doseq [f (vals files) :when (not (:shared-key f))]
         (push-file ctx f)
         (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "closeQuietly" "()V" false))
       (insn ctx Opcodes/RETURN)
@@ -2098,8 +2214,8 @@
       (.visitCode m)
       (doseq [n linkage]
         (if (:external n)
-          (do (ldc ctx (:name n))
-              (push-int ctx (:size n))
+          (do (ldc ctx (or (:ext-key n) (:name n)))
+              (push-int ctx (if (:ext-key n) (:size (get-in d [:fd-areas (:fd n)])) (:size n)))
               (rt ctx "external" (str "(" STR "I)[B")))
           (push-mem ctx))
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (str "L$" (:id n)) "[B")
@@ -2122,7 +2238,7 @@
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (gen-procedures cw cls d files sorts (:procedure ast))
+    (gen-procedures cw cls d files sorts (:procedure ast) ancestors)
 
     ;; run(): this program starts the run unit, so it is where STOP RUN ends up.
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
@@ -2138,6 +2254,7 @@
       (insn ctx Opcodes/POP)
       (mark ctx done)
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "closeFiles" "()V" false)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC FILE "closeShared" "()V" false)
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))
@@ -2150,6 +2267,9 @@
       (.visitCode m)
       (.visitTryCatchBlock m start end on-stop "jobol/rt/StopRun")
       (.visitTryCatchBlock m start end on-error nil)
+      ;; IS INITIAL: every CALL finds the program in its initial state
+      (when (:initial ast)
+        (.visitMethodInsn m Opcodes/INVOKESTATIC cls "reset" "()V" false))
       (push-mem ctx) (push-int ctx (:offset rc)) (push-int ctx (data/num-len rc)) (push-zero ctx)
       (push-int ctx (or (:scale rc) 0)) (push-bool ctx (:signed rc)) (push-bool ctx false)
       (rt ctx "setNum" (str "([BII" BD "IZZ)V"))
