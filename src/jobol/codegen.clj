@@ -1033,7 +1033,7 @@
                     (if (= :numeric (:kind n)) 1 0) (or (:scale n) 0) (if (:signed n) 1 0)]))
                keys)))
 
-(defn- gen-sort [ctx {:keys [file keys using giving input-procedure output-procedure collating]}]
+(defn- gen-sort [ctx {:keys [op file keys using giving input-procedure output-procedure collating]}]
   (let [sort-file (find-sort ctx file)]
     (push-sort ctx sort-file)
     (invoke-sort ctx "begin" "()V")
@@ -1047,7 +1047,7 @@
                  (get-in ctx [:data :special :collate]))]
       (ldc ctx w)
       (insn ctx Opcodes/ACONST_NULL))
-    (invoke-sort ctx "sort" (str "([I" STR ")V"))
+    (invoke-sort ctx (if (= :merge op) "merge" "sort") (str "([I" STR ")V"))
     (if giving
       (gen-sort-files ctx sort-file giving "writeFile")
       (gen-call ctx (first output-procedure) (second output-procedure)))))
@@ -2088,7 +2088,8 @@
       (generate* ast opts))))
 
 (defn- program-data [ast]
-  (let [entries (:data ast)]
+  (let [area-of (into {} (for [g (:same-record ast) f g] [f (first g)]))
+        entries (map #(if-let [a (and (= 1 (:level %)) (area-of (:fd %)))] (assoc % :same-area a) %) (:data ast))]
     (assoc (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
                            entries
                            (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}]))

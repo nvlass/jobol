@@ -675,6 +675,31 @@
 
 (defn- free-source [& lines] (str/join "\n" (cons ">>SOURCE FORMAT FREE" lines)))
 
+(deftest merge-and-same-record-area
+  (let [[a b c] (repeatedly 3 #(temp-path ".dat"))
+        src (fn [& proc]
+              (apply free-source
+                     (concat ["IDENTIFICATION DIVISION." "PROGRAM-ID. T." "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION."
+                              "FILE-CONTROL." (str "SELECT A ASSIGN TO \"" a "\".") (str "SELECT B ASSIGN TO \"" b "\".")
+                              (str "SELECT C ASSIGN TO \"" c "\".") "SELECT S ASSIGN TO \"work\"."
+                              "I-O-CONTROL." "    SAME RECORD AREA FOR S, C."
+                              "DATA DIVISION." "FILE SECTION." "FD A. 01 AR PIC X." "FD B. 01 BR PIC X."
+                              "FD C. 01 CR PIC X." "SD S. 01 SR. 05 K PIC X."
+                              "WORKING-STORAGE SECTION." "01 OUT PIC X(5) VALUE SPACES." "01 I PIC 9 VALUE 1."
+                              "PROCEDURE DIVISION."]
+                             proc)))]
+    (testing "MERGE merges the files as they are, rather than sorting their records"
+      (is (= "12453\n"
+             (run-src (src "    OPEN OUTPUT A B"
+                           "    MOVE \"1\" TO AR WRITE AR MOVE \"5\" TO AR WRITE AR MOVE \"3\" TO AR WRITE AR"
+                           "    MOVE \"2\" TO BR WRITE BR MOVE \"4\" TO BR WRITE BR CLOSE A B"
+                           "    MERGE S ON ASCENDING KEY K USING A B GIVING C"
+                           "    OPEN INPUT C"
+                           "    PERFORM 5 TIMES READ C MOVE CR TO OUT(I:1) ADD 1 TO I END-PERFORM"
+                           "    DISPLAY OUT STOP RUN.")))))
+    (testing "SAME RECORD AREA: the files' records share one area"
+      (is (= "Q\n" (run-src (src "    MOVE \"Q\" TO CR DISPLAY SR STOP RUN.")))))))
+
 (deftest nested-programs
   (testing "a contained program sees its ancestors' GLOBAL items, unless it declares the name itself"
     (is (= "B2|OWN\nB2|7\n"
