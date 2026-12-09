@@ -1205,15 +1205,25 @@
                                 "    UNSTRING S DELIMITED BY ALL \"*\" INTO P Q"
                                 "    DISPLAY N \" \" P \" \" Q.")))))
 
+(deftest sign-conditions
+  (is (= "1\n2\n3\n4\n"
+         (run-src (free-program ["01 A PIC S99 VALUE -3." "01 Z PIC 9 VALUE 0." "01 P PIC 9V9 VALUE 0.5."]
+                                "    IF A NEGATIVE DISPLAY \"1\" END-IF"
+                                "    IF A IS NOT POSITIVE AND Z ZERO AND P POSITIVE DISPLAY \"2\" END-IF"
+                                "    IF A + 4 POSITIVE AND NOT Z NOT ZERO DISPLAY \"3\" END-IF"
+                                "    IF Z = ZEROS AND A NOT ZERO DISPLAY \"4\" END-IF"
+                                "    IF A POSITIVE OR Z NOT ZERO DISPLAY \"bad\" END-IF.")))))
+
 (deftest abbreviated-conditions
-  (is (= "1\n2\n3\n4\n5\n6\n"
+  (is (= "1\n2\n3\n4\n5\n6\n7\n"
          (run-src (free-program ["01 A PIC 9 VALUE 5." "01 B PIC 9 VALUE 3." "01 F PIC 9 VALUE 1. 88 F-ON VALUE 1."]
                                 "    IF A = 1 OR 5 DISPLAY \"1\" END-IF"
                                 "    IF A > 1 AND < 9 DISPLAY \"2\" END-IF"
                                 "    IF A = 1 OR 2 OR 3 DISPLAY \"X\" ELSE DISPLAY \"3\" END-IF"
                                 "    IF A > B AND F-ON DISPLAY \"4\" END-IF"
                                 "    IF A = 7 OR B DISPLAY \"X\" ELSE DISPLAY \"5\" END-IF"
-                                "    IF A NOT = 1 AND 2 DISPLAY \"6\" END-IF.")))))
+                                "    IF A NOT = 1 AND 2 DISPLAY \"6\" END-IF"
+                                "    IF A > 1 AND IS NOT LESS THAN B DISPLAY \"7\" END-IF.")))))
 
 (deftest sentence-scoped-statements
   (testing "EVALUATE and SEARCH may end at the period"

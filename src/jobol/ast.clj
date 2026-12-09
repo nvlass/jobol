@@ -405,6 +405,8 @@
    :class-cond (fn [r & xs] {:t :class :ref r :negated (boolean (some #{"NOT"} xs))
                              :class (let [c (last xs)] (if (map? c) c (keyword (str/lower-case c))))})
    :class-name (fn [w] {:user w})
+   :sign-cond (fn [e & xs] {:t :sign :e e :negated (boolean (some #{"NOT"} xs))
+                            :op ({"POSITIVE" :gt "NEGATIVE" :lt "ZERO" :eq} (last xs))})
    :bare (fn [e] {:t :bare :e e})
    :abbrev (fn [op e] {:t :abbrev :op op :e e})
 

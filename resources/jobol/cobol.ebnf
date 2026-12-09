@@ -329,10 +329,10 @@ condition = and-cond (<'OR'> and-cond)*
 and-cond = not-cond (<'AND'> not-cond)*
 <not-cond> = negation | simple-cond
 negation = <'NOT'> not-cond
-<simple-cond> = relation | class-cond | abbrev | bare | <'('> condition <')'>
+<simple-cond> = relation | class-cond | sign-cond | abbrev | bare | <'('> condition <')'>
 (* A = 1 OR > 5 OR 7: the subject, and then the operator, may be left out after a relation. A bare
    operand is that, or a condition name; which one is only known once data names are resolved. *)
-abbrev = rel-op arith
+abbrev = <'IS'?> rel-op arith
 bare = arith
 relation = arith <'IS'?> rel-op arith
 <rel-op> = eq | ne | ge | le | gt | lt
@@ -344,6 +344,7 @@ ge = <'>=' | 'GREATER' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '<' | 'NOT' 'LESS' 'TH
 le = <'<=' | 'LESS' 'THAN'? 'OR' 'EQUAL' 'TO'? | 'NOT' '>' | 'NOT' 'GREATER' 'THAN'?>
 class-cond = ref <'IS'?> 'NOT'? ('NUMERIC' | 'ALPHABETIC' | 'ALPHABETIC-UPPER' | 'ALPHABETIC-LOWER' | class-name)
 class-name = WORD
+sign-cond = arith <'IS'?> 'NOT'? ('POSITIVE' | 'NEGATIVE' | 'ZERO')
 
 (* ---------- Arithmetic ---------- *)
 

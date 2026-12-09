@@ -503,6 +503,7 @@
     :bare (if (= :ref (:t (:e c)))
             (gen-jump ctx {:t :cond-name :ref (:e c)} jump-if target)
             (fail ctx "A condition needs a relation operator, or a relation before it to abbreviate"))
+    :sign (gen-jump ctx {:t :rel :op (:op c) :l (:e c) :r {:t :num :v "0"}} (not= jump-if (:negated c)) target)
     :abbrev (fail ctx "An abbreviated condition needs a relation before it to take its subject from")
     :class (let [n (data/resolve-data (:data ctx) (:ref c))]
              (emit-str ctx (:ref c) :raw)
