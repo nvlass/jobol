@@ -56,7 +56,15 @@
               [1234M "***,**9" "**1,234"]
               [0M "ZZZ" "   "]
               [-7M "---9" "  -7"]
-              [7M "+ZZ9" "+  7"]]))
+              [7M "+ZZ9" "+  7"]
+              [98765M "ZZZPP" "987"]
+              [0.00123M "PPZZ" "12"]
+              [12M "+++.++" "+12.00"]
+              [-12.34M "---.--" "-12.34"]
+              [0.02M "$$$.$$" "  $.02"]
+              [1234.56M "$$,$$$.$$" "$1,234.56"]
+              [0M "**.**" "**.**"]
+              [0M "+++.++" "      "]]))
 
 (deftest zoned-decimal-storage
   (let [m (byte-array 4)]
@@ -1015,6 +1023,13 @@
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
 
 (deftest data-clauses
+  (testing "P in edited and unstored pictures; a picture that ends in a period"
+    (is (= "[ 12][123.] Q\n"
+           (run-src (free-program ["01 A PIC 999PP VALUE 01200." "01 E PIC ZZZPP." "01 Q PIC P VALUE ZERO."
+                                   "01 D PIC 999.."]
+                                  "    MOVE A TO E MOVE 123 TO D"
+                                  "    DISPLAY \"[\" E \"][\" D \"]\" WITH NO ADVANCING"
+                                  "    IF Q = 0 DISPLAY \" Q\".")))))
   (testing "USAGE INDEX on a group applies to its elementary items"
     (is (= "4 7\n"
            (run-src (free-program ["01 G USAGE IS INDEX." "  02 I1." "  02 I2 USAGE INDEX."]

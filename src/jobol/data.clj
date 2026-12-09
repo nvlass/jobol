@@ -17,7 +17,7 @@
         {:kind :numeric :signed signed :scale (count frac) :size (+ (count int-part) (count frac))})
 
       ;; P is a digit position that is not stored: 99PPP holds thousands, PPP99 or VPPP99 hundred-thousandths.
-      (re-matches #"S?V?P+9+" p)
+      (re-matches #"S?V?P+9*" p)
       {:kind :numeric :signed signed :scale (+ (count (filter #{\P} p)) digits) :size digits}
 
       (re-matches #"S?9+P+V?" p)
@@ -29,7 +29,7 @@
       (re-matches #"[XA9B0/]*[XA][XA9B0/]*" p)
       {:kind :alnum :alnum-mask p :size (count p)}
 
-      (re-matches #"(?:[9ZV.,$+\-*B0/]|CR|DB)+" p)
+      (re-matches #"(?:[9ZPV.,$+\-*B0/]|CR|DB)+" p)
       {:kind :edited :mask p :size (count (str/replace p #"[VSP]" ""))}
 
       :else (fail (str "Unsupported PICTURE " pic) {:pic pic}))))

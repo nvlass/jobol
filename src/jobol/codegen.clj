@@ -327,7 +327,7 @@
   "[digits scale] of a numeric-edited mask: digit positions, a floating $ + - string counting one less."
   [mask]
   (let [[int-part frac] (str/split (str/replace mask #"CR|DB" "") #"[.V]" 2)
-        positions (fn [s] (+ (count (re-seq #"[9Z*]" s))
+        positions (fn [s] (+ (count (re-seq #"[9Z*P]" s))
                              (reduce + (for [c "$+-"] (max 0 (dec (count (filter #{c} s))))))))]
     [(+ (positions int-part) (positions (or frac ""))) (positions (or frac ""))]))
 
