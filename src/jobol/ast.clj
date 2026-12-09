@@ -211,6 +211,10 @@
                :newline (not (some #{:no-advancing} xs))})
    :no-advancing (constantly :no-advancing)
    :accept (fn [r] {:op :accept :dst r})
+   :accept-from (fn [r src & [fmt]]
+                  (if (#{"DATE" "DAY" "DAY-OF-WEEK" "TIME"} src)
+                    {:op :accept-date :dst r :what (cond-> src fmt (str " " fmt))}
+                    {:op :accept :dst r :device src}))
    :display-screen (fn [& items] {:op :display-at :items (vec items)})
    :screen-item (fn [& xs] {:items (vec (filter :t xs)) :spec (apply merge-with into {} (remove :t xs))})
    :accept-screen (fn [r & phrases] {:op :accept-at :dst r :spec (apply merge-with into {} phrases)})

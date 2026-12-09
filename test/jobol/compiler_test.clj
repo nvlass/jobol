@@ -191,6 +191,12 @@
                                     "    CLOSE F WITH LOCK MOVE FS TO S"
                                     "    OPEN INPUT F"
                                     "    DISPLAY S2 \"|\" S \"|\" FS."))))))
+  (testing "a record may be qualified by its file name"
+    (let [path (temp-path ".dat")]
+      (is (= "XY   \n"
+             (run-src (file-program path "" []
+                                    "    OPEN OUTPUT F MOVE \"XY\" TO R OF F WRITE R IN F CLOSE F"
+                                    "    OPEN INPUT F READ F DISPLAY R IN F CLOSE F."))))))
   (testing "the obsolete VALUE OF clause is accepted and ignored"
     (let [path (temp-path ".dat")]
       (is (= "AB   \n"
@@ -889,6 +895,35 @@
                                     "    END-PERFORM."]))))))
 
 (deftest copies-validation-and-input
+  (testing "ACCEPT FROM DATE, DAY, DAY-OF-WEEK, TIME and from a mnemonic device name"
+    (let [src (str/join "\n" [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T." "ENVIRONMENT DIVISION."
+                              "CONFIGURATION SECTION." "SPECIAL-NAMES. SYSIN IS KBD." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                              "01 D6 PIC 9(6). 01 D8 PIC X(8). 01 DY PIC 9(5). 01 DY7 PIC 9(7). 01 W PIC 9. 01 T PIC 9(8). 01 L PIC X(5)."
+                              "PROCEDURE DIVISION."
+                              "    ACCEPT D6 FROM DATE ACCEPT D8 FROM DATE YYYYMMDD ACCEPT DY FROM DAY ACCEPT DY7 FROM DAY YYYYDDD"
+                              "    ACCEPT W FROM DAY-OF-WEEK ACCEPT T FROM TIME ACCEPT L FROM KBD"
+                              "    DISPLAY D6 \" \" D8 \" \" DY \" \" DY7 \" \" W \" \" T \" [\" L \"]\" STOP RUN."])
+          today (java.time.LocalDate/now)
+          [_ d6 d8 dy dy7 w t l] (re-matches #"(\d{6}) (\d{8}) (\d{5}) (\d{7}) (\d) (\d{8}) \[(.*)\]\n"
+                                             (run-capturing (c/compile-source src) "hello\n"))]
+      (is (= (.format today java.time.format.DateTimeFormatter/BASIC_ISO_DATE) d8))
+      (is (= (subs d8 2) d6))
+      (is (= (format "%04d%03d" (.getYear today) (.getDayOfYear today)) dy7))
+      (is (= (subs dy7 2) dy))
+      (is (= (str (.getValue (.getDayOfWeek today))) w))
+      (is (<= 0 (parse-long (subs t 0 2)) 23))
+      (is (= "hello" l))))
+  (testing "an item longer than an 80-column input record takes the full records that follow"
+    (let [card #(format "%-80s" %)]
+      (is (= "[A B CC] [D]\n[E] [F]\n"
+             (run-capturing (c/compile-source (free-program ["01 L PIC X(170)." "01 S PIC X(5)." "01 T PIC X(90)."]
+                                                            "    ACCEPT L ACCEPT S"
+                                                            "    DISPLAY \"[\" L(1:1) L(80:2) L(160:2) L(161:1) \"] [\" S(1:1) \"]\""
+                                                            "    ACCEPT T ACCEPT S DISPLAY \"[\" T(1:1) \"] [\" S(1:1) \"]\"."))
+                            (str (card "A") "\n" (card "B") "\n" (card "C") "\n" "D\n" "E\n" "F\n"))))))
+  (testing "ACCEPT FROM a name that is not a mnemonic is an error"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not a mnemonic name"
+                          (c/compile-source (free-program ["01 X PIC X."] "    ACCEPT X FROM NOWHERE.")))))
   (testing "program-factory copies have separate storage, and separate subprograms"
     (let [dir (doto (io/file (System/getProperty "java.io.tmpdir") (str "jobol-pool-" (System/nanoTime))) .mkdirs)
           main (io/file dir "main.cbl")]

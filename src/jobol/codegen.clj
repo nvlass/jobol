@@ -1608,9 +1608,19 @@
     :display (gen-display ctx s)
     :display-at (gen-display-at ctx s)
     :accept-at (gen-accept-at ctx s)
-    :accept (let [n (emit-loc ctx (:dst s))]
-              (rt ctx "accept" (str "()" STR))
+    :accept (let [dev (:device s)
+                  _ (when (and dev (not (get-in ctx [:data :special :mnemonics dev])) (not (#{"SYSIN" "CONSOLE"} dev)))
+                      (fail ctx (str "ACCEPT FROM " dev ": not a mnemonic name of SPECIAL-NAMES")))
+                  n (emit-loc ctx (:dst s))]
+              (push-int ctx (:size n))
+              (rt ctx "accept" (str "(I)" STR))
               (store-str ctx n (field-kind n (:dst s))))
+    :accept-date (let [n (emit-loc ctx (:dst s))]
+                   (when (#{"DATE YYYYDDD" "DAY YYYYMMDD" "DAY-OF-WEEK YYYYMMDD" "DAY-OF-WEEK YYYYDDD" "TIME YYYYMMDD" "TIME YYYYDDD"} (:what s))
+                     (fail ctx (str "ACCEPT FROM " (:what s) " is not a valid form")))
+                   (ldc ctx (:what s))
+                   (rt ctx "acceptFrom" (str "(" STR ")" STR))
+                   (store-str ctx n (field-kind n (:dst s))))
     :move (doseq [d (:dsts s)] (gen-move ctx (:src s) d))
     :initialize (doseq [r (:refs s)]
                   (when (:refmod r) (fail ctx "INITIALIZE of a reference-modified item"))

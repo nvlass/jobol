@@ -130,7 +130,7 @@ paragraph = proc-word <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
-<statement> = display | display-screen | accept | accept-screen | move | move-corr | initialize | set-true | set-to | set-switch | set-by
+<statement> = display | display-screen | accept | accept-from | accept-screen | move | move-corr | initialize | set-true | set-to | set-switch | set-by
             | search | search-all
             | add-to | add-giving | add-corr | sub-from | sub-giving | sub-corr | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
@@ -150,6 +150,8 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
 no-advancing = <'WITH'? 'NO' 'ADVANCING'>
 accept = <'ACCEPT'> ref <'END-ACCEPT'?>
+(* FROM DATE, DAY, DAY-OF-WEEK or TIME, or from a device: a mnemonic name, SYSIN or CONSOLE. *)
+accept-from = <'ACCEPT'> ref <'FROM'> WORD #'(?:YYYYMMDD|YYYYDDD)(?![A-Z0-9-])'? <'END-ACCEPT'?>
 
 (* Screen I/O in the Micro Focus / ACUCOBOL style. Each group of operands is followed by its
    position and attributes: DISPLAY "NAME:" AT 0510 WITH HIGHLIGHT NAME LINE 5 COL 20. *)

@@ -302,6 +302,20 @@ public final class Rt {
         setStr(m, off, len, edit(v, mask));
     }
 
+    // ACCEPT FROM DATE (YYMMDD), DAY (YYDDD), DAY-OF-WEEK (1 is Monday), TIME (HHMMSShh).
+    public static String acceptFrom(String what) {
+        java.time.LocalDateTime t = java.time.LocalDateTime.now();
+        switch (what) {
+            case "DATE": return String.format("%02d%02d%02d", t.getYear() % 100, t.getMonthValue(), t.getDayOfMonth());
+            case "DATE YYYYMMDD": return String.format("%04d%02d%02d", t.getYear(), t.getMonthValue(), t.getDayOfMonth());
+            case "DAY": return String.format("%02d%03d", t.getYear() % 100, t.getDayOfYear());
+            case "DAY YYYYDDD": return String.format("%04d%03d", t.getYear(), t.getDayOfYear());
+            case "DAY-OF-WEEK": return String.valueOf(t.getDayOfWeek().getValue());
+            case "TIME": return String.format("%02d%02d%02d%02d", t.getHour(), t.getMinute(), t.getSecond(), t.getNano() / 10_000_000);
+            default: throw new IllegalArgumentException("ACCEPT FROM " + what);
+        }
+    }
+
     public static void fail(String msg) {
         throw new IllegalStateException(msg);
     }
@@ -993,6 +1007,19 @@ public final class Rt {
 
     public static String accept() {
         return console().accept();
+    }
+
+    // An item longer than an 80-column input record takes the records that follow, while each one read is full.
+    public static String accept(int len) {
+        Console c = console();
+        String s = c.accept();
+        StringBuilder sb = new StringBuilder(s);
+        while (sb.length() < len && s.length() >= 80) {
+            s = c.accept();
+            if (s.isEmpty()) break;
+            sb.append(s);
+        }
+        return sb.toString();
     }
 
     private static String pad(String digits, int len) {

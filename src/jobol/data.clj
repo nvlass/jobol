@@ -135,6 +135,9 @@
         nodes (assoc-in nodes [id :dims] dims)]
     (reduce #(add-dims %1 %2 dims) nodes (:children n))))
 
+(defn- record-fd [nodes id]
+  (:fd (nodes (last (take-while pos? (iterate #(:parent (nodes %)) id))))))
+
 (defn- ancestors-of [nodes id]
   (->> (iterate #(:parent (nodes %)) (:parent (nodes id)))
        (take-while some?)
@@ -206,7 +209,9 @@
                           [fd {:offset (:offset (first recs))
                                :size (apply max (map :size recs))
                                :first-record (:id (first recs))}]))
-     :by-name (group-by :name (map #(assoc % :path (concat (ancestors-of nodes (:id %)) (some-> (:qualifier %) list)))
+     ;; A file's records can also be qualified by the file name: PRINT-REC IN PRINT-FILE.
+     :by-name (group-by :name (map #(assoc % :path (concat (ancestors-of nodes (:id %))
+                                                           (some-> (or (:qualifier %) (record-fd nodes (:id %))) list)))
                                    named))
      :conds (group-by :name (for [n nodes, c (:conds n)]
                               (assoc c :parent (:id n) :path (cons (:name n) (ancestors-of nodes (:id n))))))}))

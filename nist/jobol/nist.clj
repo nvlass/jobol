@@ -26,7 +26,7 @@
     47 (first library-names) 48 (second library-names)
     51 "SWITCH-1" 52 "SWITCH-2"
     55 "\"REPORT.OUT\""
-    56 "SYSOUT" 57 "SYSIN" 73 "SWITCH-1"
+    56 "SYSOUT" 57 "SYSIN" 73 "C01"
     63 "\" $$()*+,-./0123456789;<=>ABCDEFGHIJKLMNOPQRSTUVWXYZ\""
     67 "1000" 68 "1000"
     70 "STANDARD-1"
