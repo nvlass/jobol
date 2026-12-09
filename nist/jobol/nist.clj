@@ -68,16 +68,21 @@
   programs expect SWITCH-1 on and SWITCH-2 off when they run)."
   #{\A})
 
+(def ^:private program-options
+  "Further letters for single programs: T gives IX207A and IX208A their 29-character keys (U would
+  give 8); without either, their records are short and the alternate key falls on constant text."
+  {"IX207A" #{\T} "IX208A" #{\T}})
+
 (defn- pad80 [^String l] (if (< (count l) 80) (format "%-80s" l) l))
 
 (defn- substitute
   "EXEC85's line processing: a line with an optional-code letter in column 7 is kept (as code) when
   the letter is selected and commented out otherwise; XXXXXnnn in columns 12-19 is replaced by X-card
   nnn, keeping or dropping a following period."
-  [^String l]
+  [options ^String l]
   (let [l (pad80 l)
         ind (.charAt l 6)
-        l (cond (selected-options ind) (str (subs l 0 6) " " (subs l 7))
+        l (cond (options ind) (str (subs l 0 6) " " (subs l 7))
                 (and (Character/isLetter ind) (not= ind \D)) (str (subs l 0 6) "*" (subs l 7))
                 :else l)]
     (if-let [[_ n] (re-matches #"XXXX.(\d{3})" (subs l 11 19))]
@@ -113,13 +118,14 @@
   [ms]
   (doseq [{:keys [type name lines]} ms]
     (case type
-      "COBOL" (write-lines! (io/file root "src" (str name ".CBL")) (map substitute lines))
+      "COBOL" (write-lines! (io/file root "src" (str name ".CBL"))
+                                (map (partial substitute (into selected-options (program-options name))) lines))
       "CLBRY" (doseq [dir (cons "lib" (map #(str "lib/" %) library-names))]
-                (write-lines! (io/file root dir name) (map substitute lines)))
+                (write-lines! (io/file root dir name) (map (partial substitute selected-options) lines)))
       "DATA*" (write-lines! (io/file root "data" name) lines)))
   ;; SM207A: the second library's ALTLB is member ALTL1 (plus-card "+ALTL1,,,ALTLB").
   (when-let [{:keys [lines]} (first (filter #(= ["CLBRY" "ALTL1"] [(:type %) (:name %)]) ms))]
-    (write-lines! (io/file root "lib" (second library-names) "ALTLB") (map substitute lines)))
+    (write-lines! (io/file root "lib" (second library-names) "ALTLB") (map (partial substitute selected-options) lines)))
   (filter #(= "COBOL" (:type %)) ms))
 
 ;; ---------------------------------------------------------------- compile and run
