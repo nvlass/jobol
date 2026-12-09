@@ -67,16 +67,17 @@ file-status = <'FILE'? 'STATUS' 'IS'?> ref
 
 data-division = <'DATA' 'DIVISION' '.'> file-section? (storage-section | linkage-section)*
 file-section = <'FILE' 'SECTION' '.'> (fd | sd)*
-fd = <'FD'> WORD (record-varying | linage | <fd-clause>)* <'.'> data-entry*
-sd = <'SD'> WORD (record-varying | <fd-clause>)* <'.'> data-entry*
+fd = <'FD'> WORD (record-varying | record-range | linage | <fd-clause>)* <'.'> data-entry*
+sd = <'SD'> WORD (record-varying | record-range | <fd-clause>)* <'.'> data-entry*
 record-varying = <'RECORD' 'IS'? 'VARYING' 'IN'? 'SIZE'?> varying-from? varying-to? <'CHARACTERS'?> depending?
+record-range = <'RECORD' 'CONTAINS'?> varying-from varying-to <'CHARACTERS'?>
 varying-from = <'FROM'?> integer
 varying-to = <'TO'> integer
 linage = <'LINAGE' 'IS'?> operand <'LINES'?> linage-footing? linage-top? linage-bottom?
 linage-footing = <'WITH'? 'FOOTING' 'AT'?> operand
 linage-top = <'LINES'? 'AT'? 'TOP'> operand
 linage-bottom = <'LINES'? 'AT'? 'BOTTOM'> operand
-fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
+fd-clause = 'RECORD' 'CONTAINS'? integer 'CHARACTERS'?
           | 'BLOCK' 'CONTAINS'? integer ('TO' integer)? ('RECORDS' | 'CHARACTERS')?
           | 'LABEL' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? ('STANDARD' | 'OMITTED')
           | 'DATA' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? WORD+

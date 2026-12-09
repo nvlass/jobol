@@ -240,6 +240,12 @@
     (print module "") (flush)
     (into {} (map (fn [m] [(:name m) (compile-member m class-dir)])) programs)))
 
+(def ^:private absent-files
+  "Files a program needs not to exist when it starts (it tests OPEN of a missing file), though an
+  earlier program of its module may have written them."
+  {"SQ130A" ["F014.DAT"] "SQ141A" ["F001.DAT"] "SQ142A" ["F001.DAT"] "SQ225A" ["F014.DAT"]
+   "IX216A" ["F025.DAT"] "IX217A" ["F024.DAT" "F025.DAT"] "IX218A" ["F024.DAT" "F025.DAT"]})
+
 (defn- run-module [module programs compiled classpath]
   (let [dir (module-dir module)
         cp (str classpath File/pathSeparator (io/file dir "classes"))]
@@ -248,7 +254,8 @@
     (vec (for [m programs
                :let [r (compiled (:name m))
                      data (io/file root "data" (:name m))]]
-           (cond-> (merge {:name (:name m) :group (:group m) :role (:role m)} r)
+           (cond-> (do (doseq [f (absent-files (:name m))] (io/delete-file (io/file dir f) true))
+                       (merge {:name (:name m) :group (:group m) :role (:role m)} r))
              (and (:compiled r) (not= :SUBRTN (:role m)))
              (merge (run-program (:class r) dir (when (.exists data) data) cp 20))
              true (as-> x (assoc x :status (if (= :SUBRTN (:role m)) (if (:compiled r) :subroutine (:kind r)) (status x)))))))))

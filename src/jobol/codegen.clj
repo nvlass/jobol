@@ -2064,6 +2064,12 @@
           (insn ctx Opcodes/DUP)
           (push-int ctx (:min v 0))
           (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "varying" "(I)V" false))
+        (when-let [rk (and (= :relative (:org (:sel f))) (:relative-key (:sel f)))]
+          (let [digits (- (:digits (data/resolve-data d rk) 18) (:scale (data/resolve-data d rk) 0))]
+            (when (<= digits 9)
+              (insn ctx Opcodes/DUP)
+              (push-int ctx (dec (long (Math/pow 10 digits))))
+              (.visitMethodInsn m Opcodes/INVOKEVIRTUAL FILE "relativeKeyMax" "(I)V" false))))
         (.visitFieldInsn m Opcodes/PUTSTATIC cls (:field f) (str "L" FILE ";")))
       (doseq [sf (vals sorts)]
         (.visitTypeInsn m Opcodes/NEW SORT)

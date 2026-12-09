@@ -426,6 +426,40 @@
                                      "    OPEN OUTPUT F WRITE R-SHORT FROM \"AB\" DISPLAY FS \" \" WITH NO ADVANCING"
                                      "    WRITE R FROM \"CDEFG\" DISPLAY FS CLOSE F.")))))))
 
+(deftest missing-optional-file
+  (testing "an OPTIONAL file that is not there opens with 05; a sequential READ is at end (10), a keyed READ finds nothing (23)"
+    (let [path (temp-path ".dat")]
+      (is (= "05|10|23\n"
+             (run-src (str/replace (keyed-program path "ORGANIZATION INDEXED ACCESS DYNAMIC RECORD KEY IS K FILE STATUS IS FS" ""
+                                                  ["01 R." "   05 K PIC X." "   05 V PIC X."] ["01 FS PIC XX." "01 S1 PIC XX." "01 S2 PIC XX."]
+                                                  "    OPEN INPUT F MOVE FS TO S1"
+                                                  "    READ F NEXT AT END CONTINUE END-READ MOVE FS TO S2"
+                                                  "    MOVE \"A\" TO K READ F INVALID KEY CONTINUE END-READ"
+                                                  "    DISPLAY S1 \"|\" S2 \"|\" FS CLOSE F.")
+                                   "SELECT F" "SELECT OPTIONAL F")))))))
+
+(deftest file-status-codes
+  (testing "sequential WRITE to an indexed file must ascend by key: 21"
+    (is (= "00 21\n"
+           (run-src (keyed-program (temp-path ".dat") "ORGANIZATION INDEXED ACCESS SEQUENTIAL RECORD KEY IS K FILE STATUS IS FS" ""
+                                   ["01 R." "   05 K PIC X." "   05 V PIC X."] ["01 FS PIC XX." "01 S1 PIC XX."]
+                                   "    OPEN OUTPUT F MOVE \"B\" TO K WRITE R MOVE FS TO S1"
+                                   "    MOVE \"A\" TO K WRITE R DISPLAY S1 \" \" FS CLOSE F.")))))
+  (testing "RECORD CONTAINS 2 TO 5: records keep their length, REWRITE cannot change it (44), and the next REWRITE needs a READ again (43)"
+    (is (= "44 43 ABCDE\n"
+           (run-src (keyed-program (temp-path ".dat") "FILE STATUS IS FS" "RECORD CONTAINS 2 TO 5 CHARACTERS"
+                                   ["01 R5 PIC X(5)." "01 R2 PIC XX."] ["01 FS PIC XX." "01 S1 PIC XX."]
+                                   "    OPEN OUTPUT F MOVE \"ABCDE\" TO R5 WRITE R5 CLOSE F"
+                                   "    OPEN I-O F READ F MOVE \"XY\" TO R2 REWRITE R2 MOVE FS TO S1"
+                                   "    MOVE \"ABCDE\" TO R5 REWRITE R5 DISPLAY S1 \" \" FS \" \" R5 CLOSE F.")))))
+  (testing "a sequential READ of a relative record whose number the RELATIVE KEY cannot hold: 14"
+    (is (= "9 00 14\n"
+           (run-src (keyed-program (temp-path ".dat") "ORGANIZATION RELATIVE ACCESS SEQUENTIAL RELATIVE KEY IS RK FILE STATUS IS FS" ""
+                                   ["01 R PIC X."] ["01 FS PIC XX." "01 S1 PIC XX." "01 RK PIC 9."]
+                                   "    OPEN OUTPUT F PERFORM 10 TIMES WRITE R END-PERFORM CLOSE F"
+                                   "    OPEN INPUT F PERFORM 9 TIMES READ F MOVE FS TO S1 END-PERFORM"
+                                   "    READ F DISPLAY RK \" \" S1 \" \" FS CLOSE F."))))))
+
 (deftest start-on-a-partial-key
   (let [path (temp-path ".dat")]
     (is (= "B1 B2 C1|C1|23\n"

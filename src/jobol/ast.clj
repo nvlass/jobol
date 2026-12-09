@@ -148,6 +148,7 @@
          (let [[clauses entries] (split-with (complement :level) xs)]
            (apply merge {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
    :record-varying (fn [& xs] {:varying (apply merge {} xs)})
+   :record-range (fn [& xs] {:varying (apply merge {} xs)})
    :varying-from (fn [n] {:min n})
    :varying-to (fn [n] {:max n})
    :linage (fn [n & xs] {:linage (apply merge {:lines n} xs)})
