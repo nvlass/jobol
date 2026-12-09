@@ -1023,6 +1023,15 @@
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
 
 (deftest data-clauses
+  (testing "an alphanumeric VALUE on a numeric DISPLAY item is stored as characters; not on a binary one"
+    (is (= "007 8\n"
+           (run-src (free-program ["77 D PIC 999 VALUE \"007\"."]
+                                  "    DISPLAY D \" \" WITH NO ADVANCING ADD 1 TO D DISPLAY D(3:1)."))))
+    (is (= "Y\n"
+           (run-src (free-program ["01 S PIC 9(5) VALUE ZERO." "01 R PIC 9(9) BLANK ZERO."]
+                                  "    MOVE S TO R IF R = \"         \" AND S = \"00000\" DISPLAY \"Y\"."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Alphanumeric VALUE for numeric item B"
+                          (c/compile-source (free-program ["77 B PIC 99 COMP VALUE \"07\"."] "    STOP RUN.")))))
   (testing "P in edited and unstored pictures; a picture that ends in a period"
     (is (= "[ 12][123.] Q\n"
            (run-src (free-program ["01 A PIC 999PP VALUE 01200." "01 E PIC ZZZPP." "01 Q PIC P VALUE ZERO."
@@ -1085,7 +1094,16 @@
                            "A. DISPLAY \"a\" GO TO T-X."
                            "B. DISPLAY \"b\" GO TO T-X."
                            "C. DISPLAY \"c\"."
-                           "T-X. EXIT.")))))
+                           "T-X. EXIT."))))
+  (testing "paragraph and section names may be all digits"
+    (is (= "4\n01\n"
+           (run-src (program ["01 K PIC 9 VALUE 2."]
+                             "    GO TO 3 4 5 DEPENDING ON K."
+                             "3. DISPLAY \"3\"."
+                             "4. DISPLAY \"4\" PERFORM 01."
+                             "    STOP RUN."
+                             "5. DISPLAY \"5\"."
+                             "01. DISPLAY \"01\"."))))))
 
 (deftest corresponding
   (is (= (str "ABC  507012-0\n" "ABC  514024-0\n" "ABC  507012-0\n" "SE\n" "ABC  599024-0\n")

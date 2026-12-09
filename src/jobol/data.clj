@@ -312,9 +312,10 @@
              :numeric (Rt/setNum bs off size (BigDecimal. ^String (:v lit)) (int (:scale n)) (boolean (:signed n)) false)
              :edited (Rt/setEdited bs off size (BigDecimal. ^String (:v lit)) ^String (:rmask n (:mask n)))
              (Rt/setStr bs off size ^String (:v lit)))
-      :str (if (= :numeric (:kind n))
+      ;; An alphanumeric VALUE on a numeric DISPLAY item (an extension NIST uses) is stored as characters.
+      :str (if (and (= :numeric (:kind n)) (not= 0 (:format n 0)))
              (fail (str "Alphanumeric VALUE for numeric item " (:name n)) {:name (:name n)})
-             (Rt/setStr bs off size ^String (:v lit))))))
+             (Rt/setStr bs off (int (if (= :numeric (:kind n)) (:size n) size)) ^String (:v lit))))))
 
 (defn- init-node! [bs nodes id base values?]
   (let [n (nodes id)]
