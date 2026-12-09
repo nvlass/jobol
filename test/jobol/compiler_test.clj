@@ -908,6 +908,11 @@
       (is (re-find #"CUSTOMER SHOWN" (last (:screens (ex-data e))))))))
 
 (deftest tables-search-and-odo
+  (testing "a signed literal starts a new subscript; a spaced + or - is relative subscripting"
+    (is (= "8 1 5 8 2\n"
+           (run-src (free-program ["01 GRID VALUE \"123456789\"." "   02 ROW OCCURS 3." "      03 E PIC 9 OCCURS 3."
+                                   "01 S1 PIC 9 VALUE 1." "01 S2 PIC 9 VALUE 2."]
+                                  "    DISPLAY E(+3 +2) \" \" E (S1  +1) \" \" E(S1 + 1, +2) \" \" E( +3; +2 ) \" \" E(S2 - 1 S2).")))))
   (testing "SEARCH ALL finds every entry of a sorted table and misses every gap"
     (is (= "50 FOUND 51 MISSED\n"
            (run-src (free-program ["01 T. 05 E OCCURS 50 ASCENDING KEY K INDEXED BY X. 10 K PIC 999."

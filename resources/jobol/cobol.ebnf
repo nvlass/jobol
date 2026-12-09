@@ -359,16 +359,17 @@ sign = '+' | '-'
 
 <operand> = ref | literal | function-call
 (* A "(" after the name always opens the arguments (or a reference modification); otherwise
-   FUNCTION F(FUNCTION G(X)) could also read as G with no arguments, then (X). Inside the arguments a
-   binary + or - must be followed by a space and an argument cannot start with one, so that
-   MOD(-11, -5) is two arguments and MOD(A - 5, 3) is two as well. A comma before "(" is not
-   whitespace (see parser.clj), so MAX(B, (C + 1)) is two arguments, not B subscripted. *)
+   FUNCTION F(FUNCTION G(X)) could also read as G with no arguments, then (X). A comma before "(" is
+   not whitespace (see parser.clj), so MAX(B, (C + 1)) is two arguments, not B subscripted. *)
 function-call = <'FUNCTION'> fn-name (fn-args refmod? | refmod | !'(')
 <fn-name> = WORD | 'RANDOM'
 fn-args = <'('> (fn-arg (<','>? fn-arg)*)? <')'>
-<fn-arg> = fn-keyword | fn-arith
-fn-arith = !#'[+-][\s,;]' term (fn-add-op term)*
-fn-add-op = #'[+-](?=[\s,;])'
+<fn-arg> = fn-keyword | list-arith
+(* An expression in a list (function arguments, subscripts): a binary + or - must be followed by a
+   space and an item cannot start with one, so MOD(-11, -5) and E(+3 +2) are two items, and so are
+   MOD(A - 5, 3) and E(I + 1, 2). *)
+list-arith = !#'[+-][\s,;]' term (list-add-op term)*
+list-add-op = #'[+-](?=[\s,;])'
 fn-keyword = 'LEADING' | 'TRAILING'
 <literal> = string-lit | number-lit | figurative | all-lit
 all-lit = <'ALL'> (string-lit | figurative)
@@ -381,7 +382,7 @@ figurative = 'ZERO' | 'ZEROS' | 'ZEROES' | 'SPACE' | 'SPACES' | 'HIGH-VALUE' | '
 
 ref = WORD qualifier* subscript? refmod?
 qualifier = <'OF' | 'IN'> WORD
-subscript = <'('> sub-item (<','>? !add-op sub-item)* <')'>
-<sub-item> = arith | all-sub
+subscript = <'('> sub-item (<','>? sub-item)* <')'>
+<sub-item> = list-arith | all-sub
 all-sub = <'ALL'>
 refmod = <'('> arith <':'> arith? <')'>
