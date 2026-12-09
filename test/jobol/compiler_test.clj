@@ -3,7 +3,9 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [jobol.compiler :as c]
+            [jobol.ast :as ast]
             [jobol.data :as data]
+            [jobol.parser :as parser]
             [jobol.preprocess :refer [preprocess preprocess-source]]
             [jobol.repl :as cob])
   (:import [jobol.rt Program Rt]))
@@ -1572,3 +1574,45 @@
     (testing "a construct jobol does not support yet"
       (is (str/starts-with? (nth (msg (free-source "IDENTIFICATION DIVISION." "PROGRAM-ID. T IS RECURSIVE." "PROCEDURE DIVISION." "    GOBACK.")) 2)
                             "RECURSIVE is not supported yet")))))
+
+(deftest chunked-parsing
+  (let [trees (fn [src file]
+                (let [{:keys [text origins]} (preprocess-source src {:file file})]
+                  (for [n [nil 1]]
+                    (let [t (binding [parser/*chunk-chars* n] (parser/parse-text text))]
+                      [t (ast/build t text origins)]))))
+        error (fn [src n]
+                (binding [parser/*chunk-chars* n]
+                  (try (parser/parse src) nil
+                       (catch clojure.lang.ExceptionInfo e [(:line (:origin (ex-data e))) (ex-message e)]))))
+        corners (free-source
+                 "IDENTIFICATION DIVISION." "PROGRAM-ID. OUTER." "DATA DIVISION." "FILE SECTION."
+                 "SD S. 01 SR. 05 SK PIC X." "FD F. 01 FR PIC X(4)."
+                 "WORKING-STORAGE SECTION."
+                 "01 A PIC X(10) VALUE \"A. B\". 01 B PIC X(6) VALUE 'IT''S.'."
+                 "01 G. 05 N PIC 9V9 VALUE 1.5. 88 ONE VALUE 1.0. 66 R RENAMES N."
+                 "LINKAGE SECTION. 01 L PIC X."
+                 "PROCEDURE DIVISION."
+                 "DECLARATIVES." "D SECTION. USE AFTER ERROR PROCEDURE ON F." "D1. DISPLAY \"ERR. \"." "END DECLARATIVES."
+                 "    DISPLAY \"LOOSE. \" A." "    IF N > 1 DISPLAY 1.5"
+                 "    ."
+                 "P1. MOVE 1 TO N. P2."
+                 "S1 SECTION. DISPLAY 'IN S1.'. P3. DISPLAY B. P4."
+                 "S2 SECTION."
+                 "    PERFORM P1 STOP RUN."
+                 "IDENTIFICATION DIVISION." "PROGRAM-ID. INNER." "DATA DIVISION. WORKING-STORAGE SECTION. 01 X PIC 9."
+                 "PROCEDURE DIVISION. Q. DISPLAY X. GOBACK."
+                 "END PROGRAM INNER."
+                 "END PROGRAM OUTER.")]
+    (testing "every unit parsed as its own chunk gives the tree and the AST (with lines) of a whole-program parse"
+      (doseq [[src file] (cons [corners nil] (for [f (.listFiles (io/file "examples")) :when (str/ends-with? (str f) ".cbl")]
+                                               [(slurp f) (str f)]))]
+        (let [[whole chunked] (trees src file)]
+          (is (vector? (first whole)))
+          (is (= whole chunked)))))
+    (testing "an error in a later chunk is reported as the whole-program parse reports it"
+      (doseq [src [(free-program ["01 A PIC 9." "01 B PIC 9 VALUE ZORK."] "    MOVE 1 TO A.")
+                   (free-program ["01 A PIC 9."] "    MOVE 1 TO A." "P2." "    DISPLAY A UPON." "P3. DISPLAY A.")
+                   (free-program ["01 A PIC 9."] "    MOVE 1 TO A." "P2. ADD." "P3. DISPLAY A.")]]
+        (is (some? (error src nil)))
+        (is (= (error src nil) (error src 1)))))))

@@ -12,6 +12,7 @@
 - **`GO TO … DEPENDING ON`** and **`CORRESPONDING`** (`MOVE`, `ADD`, `SUBTRACT`).
 - **`EVALUATE … ALSO`** with `ANY`, `TRUE`/`FALSE` and condition subjects and objects, and `NOT` ranges; **level 66 `RENAMES … [THRU …]`**.
 - **`IS EXTERNAL`** records in `WORKING-STORAGE`, shared by name between the programs of a run.
+- **Big programs:** the parser works through long data and procedure divisions in chunks of a few dozen lines, so its memory no longer grows with the program. A 24,000-line program parses in a 512 MB heap, where a 12,000-line one used to run out of 2 GB; parsing is also about twice as fast.
 - **Parse errors** name the word that could not be parsed, list what would have been accepted there in plain words, and say when a construct is not supported yet (`JUSTIFIED is not supported yet`).
 - **Fixed:** an arithmetic statement with several receivers computes its result once, so a receiver that is also an operand (`DIVIDE 2 INTO A GIVING B A C`) no longer changes the result for the ones after it. `ROUNDED` works for numeric-edited receivers. A floating `$`, `+` or `-` goes right next to the first digit when a comma or `B` follows the floating string (`$$$,999.99` edits 987.65 as `   $987.65`). An alphanumeric value moved to a numeric-edited item is edited. `STRING` sends a numeric item's stored characters, sign included, and so does a `MOVE` of a numeric item to a group.
 - **Fixed:** a literal continued over more than one continuation line got a line break in it and lost the spaces up to column 72.
