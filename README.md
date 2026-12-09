@@ -66,17 +66,17 @@ Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDI
 
 | Module | Programs | Compile | All tests pass | Tests passed | Tests failed |
 |---|---:|---:|---:|---:|---:|
-| NC (nucleus) | 95 | 95 | 89 | 4364 | 0 |
-| SQ (sequential files) | 85 | 85 | 74 | 499 | 0 |
+| NC (nucleus) | 95 | 95 | 89 | 4363 | 0 |
+| SQ (sequential files) | 85 | 85 | 76 | 511 | 0 |
 | RL (relative files) | 35 | 35 | 32 | 1827 | 0 |
 | IX (indexed files) | 42 | 42 | 38 | 506 | 0 |
 | ST (sort/merge) | 40 | 40 | 29 | 278 | 0 |
 | SM (COPY, REPLACE) | 17 | 17 | 14 | 290 | 0 |
 | IC (CALL) | 47 | 47 | 24 | 246 | 0 |
 | IF (intrinsic functions) | 45 | 45 | 42 | 732 | 0 |
-| **All** | **406** | **406** | **342** | **8742** | **0** |
+| **All** | **406** | **406** | **344** | **8753** | **0** |
 
-No test fails. Some ST programs only build or sort a file for the next one in their chain, so they print no report. Many "M" programs (IF401M–IF403M, NC302M, SQ302M and others) only check that a compiler flags obsolete or nonstandard features; they compile and run but produce no report. Every program now compiles; the harness ranks compile errors by how many programs they block, should any come back.
+No test fails, and every program runs to the end of its report. Some ST programs only build or sort a file for the next one in their chain, so they print no report. Many "M" programs (IF401M–IF403M, NC302M, SQ302M and others) only check that a compiler flags obsolete or nonstandard features; they compile and run but produce no report. Every program now compiles; the harness ranks compile errors by how many programs they block, should any come back.
 
 ## Documentation
 
@@ -100,14 +100,13 @@ No test fails. Some ST programs only build or sort a file for the next one in th
 
 ## Next steps (roughly by value)
 
-1. **The last NIST programs that do not run cleanly:** SQ109M and SQ110M, which time out, and NC113M, which aborts. All three are "M" programs, which produce no report at best.
-2. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
-3. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
-4. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
-5. **EBCDIC** data files, for data that comes straight off a mainframe.
-6. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18.
-7. **Files, remaining:** `READ PREVIOUS`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
-8. **Diagnostics:** semantic checks with source spans.
+1. **Parser memory:** instaparse needs hundreds of MB for a 3000-line program and runs out of a 2 GB heap on one of 12,000 lines. Big legacy programs will hit this before anything else.
+2. **Screens, more:** `SCREEN SECTION`, function keys and `CRT STATUS`.
+3. **`RECURSIVE` programs and real `LOCAL-STORAGE`** (today `LOCAL-STORAGE` is treated as `WORKING-STORAGE`).
+4. **EBCDIC** data files, for data that comes straight off a mainframe.
+5. **Performance:** cache literal `BigDecimal`s; `long` arithmetic when digits ≤ 18.
+6. **Files, remaining:** `READ PREVIOUS`, file locking, a persistent index (it is rebuilt on every `OPEN`), sort spill to disk.
+7. **Diagnostics:** semantic checks with source spans.
 
 ## License
 
