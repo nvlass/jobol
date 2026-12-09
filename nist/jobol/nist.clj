@@ -69,9 +69,11 @@
   #{\A})
 
 (def ^:private program-options
-  "Further letters for single programs: T gives IX207A and IX208A their 29-character keys (U would
-  give 8); without either, their records are short and the alternate key falls on constant text."
-  {"IX207A" #{\T} "IX208A" #{\T}})
+  "Further letters for single programs, where one of two variants must be chosen. T gives IX207A
+  and IX208A their 29-character keys (U would give 8); without either, their records are short and
+  the alternate key falls on constant text. H and E keep the CLOSE REEL / CLOSE UNIT tests of SQ109M
+  and SQ110M (I and F would drop them); without either, the loop that writes their file never ends."
+  {"IX207A" #{\T} "IX208A" #{\T} "SQ109M" #{\H} "SQ110M" #{\E}})
 
 (defn- pad80 [^String l] (if (< (count l) 80) (format "%-80s" l) l))
 
@@ -174,21 +176,30 @@
   from its PASS and FAIL* lines (the column they are in varies between modules)."
   [lines]
   (let [passed (summary-count lines #"(\d+) OF +\d+ +TESTS WERE EXECUTED SUCCESSFULLY")
-        failed-lines (vec (keep #(when (str/includes? % "FAIL*") (str/trim %)) lines))]
-    (if passed
+        failed-lines (vec (keep #(when (str/includes? % "FAIL*") (str/trim %)) lines))
+        ;; an older footer (NC113M): END OF TEST- and only tests that need visual inspection
+        visual (when (some #(str/includes? % "END OF TEST-") lines)
+                 (summary-count lines #"(NO|\d+) +TESTS REQUIRE VISUAL INSPECTION"))]
+    (cond
+      visual
+      {:complete true :pass 0 :fail (count failed-lines) :inspect visual :failures (vec (take 20 failed-lines))}
+
+      passed
       {:complete true
        :pass passed
        :fail (summary-count lines #"(NO|\d+) +TEST\(S\) FAILED")
        :deleted (summary-count lines #"(NO|\d+) +TEST\(S\) DELETED")
        :inspect (summary-count lines #"(NO|\d+) +TEST\(S\) REQUIRE INSPECTION")
        :failures (vec (take 20 failed-lines))}
+
+      :else
       {:complete false
        :pass (count (filter #(and (re-find #"\sPASS\s" %) (not (str/includes? % "PARAGRAPH-NAME"))) lines))
        :fail (count failed-lines)
        :failures (vec (take 20 failed-lines))})))
 
-;; A few programs (SQ109M, SQ110M, ST115A) write in a loop until killed; left alone, each leaves
-;; hundreds of MB behind on every run.
+;; A program that writes in a loop until killed (as SQ109M, SQ110M and ST115A did, before their
+;; options and X-cards were right) would leave hundreds of MB behind on every run.
 (def ^:private max-file-bytes (* 64 1024 1024))
 
 (defn- oversized [^File dir]
