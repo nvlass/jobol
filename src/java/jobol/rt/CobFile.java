@@ -204,6 +204,18 @@ public final class CobFile {
         return status == 0 ? 7 : status;
     }
 
+    private static final Map<String, CobFile> SHARED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // An EXTERNAL file: one file connector per name for the whole run, shared by every program that declares it.
+    public static CobFile shared(CobFile fresh, String name) {
+        return SHARED.computeIfAbsent(name, k -> fresh);
+    }
+
+    // The end of the run closes the shared files; a program's own CANCEL or reset leaves them open.
+    public static void closeShared() {
+        for (CobFile f : SHARED.values()) f.closeQuietly();
+    }
+
     public void closeQuietly() {
         if (mode != 0) close();
     }
@@ -215,6 +227,7 @@ public final class CobFile {
         if (mode != INPUT && mode != IO) return 47;
         canRewrite = false;
         if (missing) {
+            if (how == BY_KEY) return 23;
             if (atEnd) return 46;
             atEnd = true;
             return 10;
@@ -256,11 +269,19 @@ public final class CobFile {
         return 0;
     }
 
+    // The largest record number the RELATIVE KEY item can hold: a sequential READ beyond it is status 14.
+    private long relKeyMax = Long.MAX_VALUE;
+
+    public void relativeKeyMax(int max) {
+        relKeyMax = max;
+    }
+
     private int readRelativeNext(byte[] m, int off) throws IOException {
         if (atEnd) return 46;
         long n = slotCount();
         for (long s = seqPos; s < n; s++) {
             if (readSlot(s, m, off)) {
+                if (s + 1 > relKeyMax) return 14;
                 lastSlot = s;
                 seqPos = s + 1;
                 return 0;
@@ -403,6 +424,9 @@ public final class CobFile {
                     return 0;
                 }
                 default: {
+                    // Sequential access writes in ascending prime-key order: a key not above the highest is 21.
+                    if (access == ACC_SEQUENTIAL && !index.get(0).isEmpty()
+                            && keyOf(m, off, 0).compareTo(index.get(0).lastKey()) <= 0) return 21;
                     int status = 0;
                     for (int k = 0; k < keys.length; k++) {
                         if (index.get(k).containsKey(keyOf(m, off, k))) {

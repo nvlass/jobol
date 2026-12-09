@@ -79,7 +79,13 @@
 (deftest fixed-format-preprocessing
   (is (= "\n       DISPLAY \"A\"" (preprocess "000100* comment\n000200        display \"A\"")))
   (testing "free format is detected and *> comments are dropped"
-    (is (= "\nDISPLAY 'x'  " (preprocess ">>SOURCE FORMAT FREE\ndisplay 'x'  *> hi")))))
+    (is (= "\nDISPLAY 'x'  " (preprocess ">>SOURCE FORMAT FREE\ndisplay 'x'  *> hi"))))
+  (testing "the sequence area may hold any characters"
+    (is (= (str (apply str (repeat 9 "\n")) "    DISPLAY \"A\"")
+           (preprocess (str/join "\n" (concat (repeat 9 "000100*") ["*/+(>'     display \"A\""]))))))
+  (testing "a literal closed in column 72 and continued with a quote holds a doubled quote"
+    (is (= (str "    DISPLAY \"" (apply str (repeat 51 "X")) "\"\"C\".\n")
+           (preprocess (str "000100     DISPLAY \"" (apply str (repeat 51 "X")) "\"\n000200-    \"\"C\".\n"))))))
 
 (deftest perform-semantics
   (testing "a paragraph runs inline by fall-through and again when performed"
@@ -295,6 +301,19 @@
                                             "       01 Y-OLD PIC 9 VALUE 3.\n")}
                            ["COPY VARS REPLACING ==X== BY ==A== LEADING ==Y== BY ==B==."]
                            "    DISPLAY A \"|\" X-OLD \"|\" B-OLD."))))
+  (testing "REPLACING operands may be qualified, subscripted or decimal"
+    (is (= "2.25|0.00\n"
+           (run-with-books {"show.cpy" "           MOVE 1.5 TO N OF G DISPLAY N OF G \"|\" N.\n"}
+                           ["01 G. 05 N PIC 9V99." "01 H. 05 M PIC 9V99 OCCURS 2."]
+                           "    COPY SHOW REPLACING N OF G BY M (2) 1.5 BY 2.25."))))
+  (testing "pseudo-text matches across debugging lines, which are dropped afterwards"
+    (let [book {"bk.cpy" "           DISPLAY \"A\"\n      D    DISPLAY \"B\"\n           DISPLAY \"C\".\n"}]
+      (is (= "A\nC\n" (run-with-books book [] "    COPY BK.")))
+      (is (= "X\nC\n" (run-with-books book [] "    COPY BK REPLACING ==DISPLAY \"A\" DISPLAY \"B\"=="
+                                        "        BY ==DISPLAY \"X\"==.")))))
+  (testing "in REPLACE, a comma or semicolon followed by a space separates like a space"
+    (is (= "B\n" (run-with-books {} [] "    REPLACE ==DISPLAY; \"A\"== BY ==DISPLAY \"B\"==."
+                                  "    DISPLAY , \"A\"." "    REPLACE OFF."))))
   (testing "COPY inside a literal is left alone"
     (is (= "COPY X.\n" (run-with-books {} [] "    DISPLAY \"COPY X.\"."))))
   (testing "errors inside a copybook point at the copybook"
@@ -425,6 +444,40 @@
                                      ["01 R PIC X(5)." "01 R-SHORT PIC XX."] ["01 FS PIC XX."]
                                      "    OPEN OUTPUT F WRITE R-SHORT FROM \"AB\" DISPLAY FS \" \" WITH NO ADVANCING"
                                      "    WRITE R FROM \"CDEFG\" DISPLAY FS CLOSE F.")))))))
+
+(deftest missing-optional-file
+  (testing "an OPTIONAL file that is not there opens with 05; a sequential READ is at end (10), a keyed READ finds nothing (23)"
+    (let [path (temp-path ".dat")]
+      (is (= "05|10|23\n"
+             (run-src (str/replace (keyed-program path "ORGANIZATION INDEXED ACCESS DYNAMIC RECORD KEY IS K FILE STATUS IS FS" ""
+                                                  ["01 R." "   05 K PIC X." "   05 V PIC X."] ["01 FS PIC XX." "01 S1 PIC XX." "01 S2 PIC XX."]
+                                                  "    OPEN INPUT F MOVE FS TO S1"
+                                                  "    READ F NEXT AT END CONTINUE END-READ MOVE FS TO S2"
+                                                  "    MOVE \"A\" TO K READ F INVALID KEY CONTINUE END-READ"
+                                                  "    DISPLAY S1 \"|\" S2 \"|\" FS CLOSE F.")
+                                   "SELECT F" "SELECT OPTIONAL F")))))))
+
+(deftest file-status-codes
+  (testing "sequential WRITE to an indexed file must ascend by key: 21"
+    (is (= "00 21\n"
+           (run-src (keyed-program (temp-path ".dat") "ORGANIZATION INDEXED ACCESS SEQUENTIAL RECORD KEY IS K FILE STATUS IS FS" ""
+                                   ["01 R." "   05 K PIC X." "   05 V PIC X."] ["01 FS PIC XX." "01 S1 PIC XX."]
+                                   "    OPEN OUTPUT F MOVE \"B\" TO K WRITE R MOVE FS TO S1"
+                                   "    MOVE \"A\" TO K WRITE R DISPLAY S1 \" \" FS CLOSE F.")))))
+  (testing "RECORD CONTAINS 2 TO 5: records keep their length, REWRITE cannot change it (44), and the next REWRITE needs a READ again (43)"
+    (is (= "44 43 ABCDE\n"
+           (run-src (keyed-program (temp-path ".dat") "FILE STATUS IS FS" "RECORD CONTAINS 2 TO 5 CHARACTERS"
+                                   ["01 R5 PIC X(5)." "01 R2 PIC XX."] ["01 FS PIC XX." "01 S1 PIC XX."]
+                                   "    OPEN OUTPUT F MOVE \"ABCDE\" TO R5 WRITE R5 CLOSE F"
+                                   "    OPEN I-O F READ F MOVE \"XY\" TO R2 REWRITE R2 MOVE FS TO S1"
+                                   "    MOVE \"ABCDE\" TO R5 REWRITE R5 DISPLAY S1 \" \" FS \" \" R5 CLOSE F.")))))
+  (testing "a sequential READ of a relative record whose number the RELATIVE KEY cannot hold: 14"
+    (is (= "9 00 14\n"
+           (run-src (keyed-program (temp-path ".dat") "ORGANIZATION RELATIVE ACCESS SEQUENTIAL RELATIVE KEY IS RK FILE STATUS IS FS" ""
+                                   ["01 R PIC X."] ["01 FS PIC XX." "01 S1 PIC XX." "01 RK PIC 9."]
+                                   "    OPEN OUTPUT F PERFORM 10 TIMES WRITE R END-PERFORM CLOSE F"
+                                   "    OPEN INPUT F PERFORM 9 TIMES READ F MOVE FS TO S1 END-PERFORM"
+                                   "    READ F DISPLAY RK \" \" S1 \" \" FS CLOSE F."))))))
 
 (deftest start-on-a-partial-key
   (let [path (temp-path ".dat")]
@@ -620,6 +673,43 @@
                                     [(str "END PROGRAM " id ".")]))
                           specs))))
 
+(defn- free-source [& lines] (str/join "\n" (cons ">>SOURCE FORMAT FREE" lines)))
+
+(deftest nested-programs
+  (testing "a contained program sees its ancestors' GLOBAL items, unless it declares the name itself"
+    (is (= "B2|OWN\nB2|7\n"
+           (run-src (free-source
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. OUTER." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                     "01 G IS GLOBAL." "   05 G-X PIC XX VALUE \"A1\"." "01 H PIC 9 GLOBAL VALUE 5."
+                     "PROCEDURE DIVISION." "    CALL \"INNER\" DISPLAY G-X \"|\" H STOP RUN."
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. INNER." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                     "01 H PIC XXX VALUE \"OWN\"."
+                     "PROCEDURE DIVISION." "    CALL \"DEEPER\" DISPLAY G-X \"|\" H GOBACK."
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. DEEPER."
+                     "PROCEDURE DIVISION." "    MOVE \"B2\" TO G-X MOVE 7 TO H GOBACK."
+                     "END PROGRAM DEEPER." "END PROGRAM INNER." "END PROGRAM OUTER.")))))
+  (testing "a GLOBAL file is shared, and its I/O errors in a contained program run USE GLOBAL"
+    (let [path (temp-path ".dat")]
+      (is (= "USE 10|1\n"
+             (run-src (free-source
+                       "IDENTIFICATION DIVISION." "PROGRAM-ID. OUTER." "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION."
+                       "FILE-CONTROL." (str "    SELECT OPTIONAL F ASSIGN TO \"" path "\" FILE STATUS IS FS.")
+                       "DATA DIVISION." "FILE SECTION." "FD F GLOBAL." "01 R PIC X."
+                       "WORKING-STORAGE SECTION." "01 FS PIC XX." "01 N PIC 9 GLOBAL VALUE 0."
+                       "PROCEDURE DIVISION." "DECLARATIVES." "D SECTION." "    USE GLOBAL AFTER ERROR PROCEDURE ON INPUT."
+                       "D1. DISPLAY \"USE \" FS \"|\" WITH NO ADVANCING ADD 1 TO N." "END DECLARATIVES."
+                       "M SECTION." "M1. CALL \"INNER\" DISPLAY N STOP RUN."
+                       "IDENTIFICATION DIVISION." "PROGRAM-ID. INNER."
+                       "PROCEDURE DIVISION." "    OPEN INPUT F READ F CLOSE F GOBACK."
+                       "END PROGRAM INNER." "END PROGRAM OUTER."))))))
+  (testing "IS INITIAL: each CALL starts from the initial values"
+    (is (= "1\n1\n"
+           (run-src (free-source
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. MAIN." "PROCEDURE DIVISION." "    CALL \"CNT\" CALL \"CNT\" STOP RUN."
+                     "END PROGRAM MAIN."
+                     "IDENTIFICATION DIVISION." "PROGRAM-ID. CNT IS INITIAL PROGRAM." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                     "01 N PIC 9 VALUE 0." "PROCEDURE DIVISION." "    ADD 1 TO N DISPLAY N GOBACK." "END PROGRAM CNT."))))))
+
 (deftest call-and-linkage
   (testing "BY REFERENCE shares the caller's storage, BY CONTENT passes a copy, groups keep their layout"
     (is (= "ADA-X|7|BOB|+0003\n"
@@ -661,6 +751,25 @@
                                ["    MOVE \"ZZ\" TO S-X ADD 10 TO S-N GOBACK."]]
                               ["SHOW" ["01 EXT-T1 IS EXTERNAL PIC X(6)."] nil nil
                                ["    DISPLAY EXT-T1(1:2) GOBACK."]])))))
+  (testing "an EXTERNAL file is one file, with one record area, for every program that declares it"
+    (let [path (temp-path ".dat")
+          sel (str "SELECT F ASSIGN TO \"" path "\".")
+          prog (fn [id ws proc]
+                 (concat ["IDENTIFICATION DIVISION." (str "PROGRAM-ID. " id ".") "ENVIRONMENT DIVISION."
+                          "INPUT-OUTPUT SECTION." "FILE-CONTROL." sel "DATA DIVISION." "FILE SECTION."
+                          "FD F IS EXTERNAL." "01 R PIC XX." "WORKING-STORAGE SECTION."]
+                         ws ["PROCEDURE DIVISION."] proc [(str "END PROGRAM " id ".")]))]
+      (is (= "AB|CD\n"
+             (run-src (apply free-source
+                             (concat (prog "MAIN" ["01 A PIC XX."]
+                                           ["    OPEN OUTPUT F MOVE \"AB\" TO R WRITE R CALL \"SUB\" CLOSE F"
+                                            "    OPEN INPUT F READ F MOVE R TO A READ F DISPLAY A \"|\" R STOP RUN."])
+                                     (prog "SUB" [] ["    MOVE \"CD\" TO R WRITE R GOBACK."]))))))))
+  (testing "a LINKAGE 01 that REDEFINES another shares the caller's argument"
+    (is (= "4\n"
+           (run-src (programs ["MAIN" ["01 A PIC 9 VALUE 4." "01 B PIC 9."] nil nil ["    CALL \"SUB\" USING A B DISPLAY B."]]
+                              ["SUB" [] ["01 L-A PIC 9." "01 L-A1 REDEFINES L-A PIC 9." "01 L-B PIC 9."] "L-A L-B"
+                               ["    MOVE L-A1 TO L-B GOBACK."]])))))
   (testing "a program with a LINKAGE SECTION also runs on its own, on its own storage"
     (let [p (cob/load-source (programs ["DOUBLE" [] ["01 L-N PIC 99."] "L-N" ["    COMPUTE L-N = L-N * 2."]]))]
       (cob/run p {:l-n 21})
@@ -1416,5 +1525,5 @@
     (testing "statement verbs are summarized"
       (is (re-find #"Expected .*\bOF\b.*, a statement$" (nth (msg (free-program ["01 A PIC 9."] "    MOVE 1 TO A 2.")) 2))))
     (testing "a construct jobol does not support yet"
-      (is (str/starts-with? (nth (msg (free-program ["01 A PIC X(3) GLOBAL."] "    GOBACK.")) 2)
-                            "GLOBAL is not supported yet")))))
+      (is (str/starts-with? (nth (msg (free-source "IDENTIFICATION DIVISION." "PROGRAM-ID. T IS RECURSIVE." "PROCEDURE DIVISION." "    GOBACK.")) 2)
+                            "RECURSIVE is not supported yet")))))

@@ -77,12 +77,27 @@
         replacing (recur (rest more) (conj acc {:mode mode :pattern x :by (first more) :regions []}))
         :else (recur more (conj acc {:mode mode :pattern x :regions []}))))))
 
+(defn- nest-programs
+  "Programs in source order, each with the :parent program that contains it: one that starts before
+  the program above it has ended (END PROGRAM). Without any END PROGRAM the programs are separate."
+  [items]
+  (if (not-any? :end-program items)
+    (vec items)
+    (loop [[x & more] items, stack [], out []]
+      (cond
+        (nil? x) out
+        (:program-id x) (recur more (if (:end-program x) stack (conj stack (:program-id x)))
+                               (conj out (assoc x :parent (peek stack))))
+        :else (recur more (vec (take-while #(not= (:end-program x) %) stack)) out)))))
+
 (def ^:private xf
   {:WORD identity
-   :compilation-unit (fn [& programs] (vec programs))
+   :compilation-unit (fn [& items] (nest-programs items))
    :program (fn [& parts] (apply merge parts))
-   :id-division (fn [pid] {:program-id pid})
-   :program-id (fn [x] (if (map? x) (:v x) x))
+   :id-division (fn [pid] pid)
+   :program-id (fn [x & [attrs]] (cond-> {:program-id (if (map? x) (:v x) x)} (get attrs "INITIAL") (assoc :initial true)))
+   :program-attrs (fn [& xs] (set xs))
+   :end-program (fn [x] {:end-program (if (map? x) (:v x) x)})
    :env-division (fn [& xs] (apply merge {} xs))
    :config-section (fn [& xs] (apply merge {} xs))
    :object-computer (fn [text]
@@ -139,15 +154,23 @@
                        :fds (mapv :fd fds)
                        :varying (into {} (for [f fds :when (:varying f)] [(:fd f) (:varying f)]))
                        :linage (into {} (for [f fds :when (:linage f)] [(:fd f) (:linage f)]))
+                       :external-fds (set (map :fd (filter :external fds)))
+                       :global-fds (set (map :fd (filter :global fds)))
                        :sds (set (map :fd (filter :sd fds)))}))
    :file-section (fn [& fds] {:fds fds})
    :fd (fn [nm & xs]
-         (let [[clauses entries] (split-with (complement :level) xs)]
-           (apply merge {:fd nm :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
+         (let [[clauses entries] (split-with (complement :level) xs)
+               external (some :external clauses)]
+           (apply merge {:fd nm :entries (mapv #(cond-> % (= 1 (:level %)) (assoc :fd nm)
+                                                  (and external (= 1 (:level %))) (assoc :external true :ext-key (str "FD " nm)))
+                                               entries)}
+                  clauses)))
+   :fd-external (constantly {:external true})
    :sd (fn [nm & xs]
          (let [[clauses entries] (split-with (complement :level) xs)]
            (apply merge {:fd nm :sd true :entries (mapv #(if (= 1 (:level %)) (assoc % :fd nm) %) entries)} clauses)))
    :record-varying (fn [& xs] {:varying (apply merge {} xs)})
+   :record-range (fn [& xs] {:varying (apply merge {} xs)})
    :varying-from (fn [n] {:min n})
    :varying-to (fn [n] {:max n})
    :linage (fn [n & xs] {:linage (apply merge {:lines n} xs)})
@@ -177,6 +200,8 @@
    :separate (constantly true)
    :sync (constantly {})
    :external (constantly {:external true})
+   :global (constantly {:global true})
+   :fd-global (constantly {:global true})
    :renames (fn ([a] {:renames a}) ([a b] {:renames a :thru b}))
    :justified (constantly {:justified true})
    :blank-zero (constantly {:blank-when-zero true})
@@ -196,7 +221,10 @@
                     :use use
                     :leading (vec (apply concat (filter vector? xs)))
                     :paras (vec (filter map? xs))})
-   :use (fn [& xs] (if (keyword? (first xs)) {:mode (first xs)} {:files (vec xs)}))
+   :use (fn [& xs]
+          (let [global (= :global (first xs)) xs (if global (rest xs) xs)]
+            (cond-> (if (keyword? (first xs)) {:mode (first xs)} {:files (vec xs)}) global (assoc :global true))))
+   :use-global (constantly :global)
    :use-mode {"INPUT" :input "OUTPUT" :output "EXTEND" :extend "I-O" :i-o}
    :section (fn [nm & xs]
               {:section nm
