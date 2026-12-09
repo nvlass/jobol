@@ -134,7 +134,7 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
             | search | search-all
             | add-to | add-giving | add-corr | sub-from | sub-giving | sub-corr | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
-            | if | evaluate | perform | goto | goto-depending
+            | if | evaluate | perform | goto | goto-depending | goto-altered | alter | stop-literal
             | open | close | read | write | rewrite | delete | start
             | sort | merge | release | return
             | call | cancel
@@ -319,6 +319,11 @@ test-when = <'WITH'? 'TEST'> ('BEFORE' | 'AFTER')
 goto = <'GO' 'TO'?> proc-name
 goto-depending = <'GO' 'TO'?> proc-name+ <'DEPENDING' 'ON'?> ref
 stop-run = <'STOP' 'RUN'>
+(* Obsolete: STOP "text" shows the text and goes on; ALTER changes where a paragraph's GO TO goes. *)
+stop-literal = <'STOP'> (string-lit | number-lit | figurative)
+alter = <'ALTER'> alter-to+
+alter-to = proc-name <'TO' ('PROCEED' 'TO')?> proc-name
+goto-altered = <'GO' 'TO'> &'.'
 goback = <'GOBACK'>
 exit-program = <'EXIT' 'PROGRAM'>
 exit-perform = <'EXIT' 'PERFORM'>

@@ -563,6 +563,27 @@
   (push-int ctx code)
   (insn ctx Opcodes/IRETURN))
 
+(defn- gen-goto
+  "In a paragraph an ALTER names, field A$id holds the target ALTER set (plus one), or 0 for the written one."
+  [ctx proc]
+  (let [para (:para-first ctx)]
+    (if-not (contains? (:alterable ctx) para)
+      (gen-return-to-driver ctx (:first (find-proc ctx (or proc (fail ctx "GO TO without a procedure name needs an ALTER")))))
+      (let [altered (Label.)]
+        (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC (:cls ctx) (str "A$" para) "I")
+        (insn ctx Opcodes/DUP)
+        (jump ctx Opcodes/IFNE altered)
+        (insn ctx Opcodes/POP)
+        (if proc
+          (gen-return-to-driver ctx (:first (find-proc ctx proc)))
+          (do (ldc ctx "COBOL: GO TO in an ALTERable paragraph that was not ALTERed")
+              (rt ctx "fail" (str "(" STR ")V"))
+              (gen-return-to-driver ctx GOBACK)))
+        (mark ctx altered)
+        (insn ctx Opcodes/ICONST_1)
+        (insn ctx Opcodes/ISUB)
+        (insn ctx Opcodes/IRETURN)))))
+
 ;; ---------------------------------------------------------------- GO TO DEPENDING, CORRESPONDING
 
 (defn- gen-goto-depending
@@ -1618,7 +1639,10 @@
     :search-all (gen-search-all ctx s)
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
-    :goto (gen-return-to-driver ctx (:first (find-proc ctx (:proc s))))
+    :goto (gen-goto ctx (:proc s))
+    :alter (doseq [{:keys [from to]} (:pairs s)]
+             (push-int ctx (inc (:first (find-proc ctx to))))
+             (.visitFieldInsn (mv ctx) Opcodes/PUTSTATIC (:cls ctx) (str "A$" (:first (find-proc ctx from))) "I"))
     :goto-depending (gen-goto-depending ctx s)
     :move-corr (doseq [d (:dsts s), [a b] (corresponding-pairs ctx (:src s) d false)] (gen-move ctx a b))
     :add-corr (gen-compute ctx (corresponding-assigns ctx s :add))
@@ -1722,7 +1746,7 @@
 
 (defn- gen-paragraph [^ClassWriter cw ctx p]
   (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "P$" (:id p)) "()I" nil nil)
-        ctx (assoc ctx :mv m :locals (atom []) :section (:section p) :para-last (:last p))
+        ctx (assoc ctx :mv m :locals (atom []) :section (:section p) :para-first (:first p) :para-last (:last p))
         init (Label.) body (Label.)]
     (.visitCode m)
     (jump ctx Opcodes/GOTO init)
@@ -1803,7 +1827,20 @@
              :declaratives {:by-file (into {} (for [s decls, f (:files (:use s))] [f (:section s)]))
                             :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode]
                                                 [mode (:section s)]))}}
-        m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)]
+        alterable (into (sorted-set)
+                        (for [s (tree-seq coll? seq procedure) :when (and (map? s) (= :alter (:op s))), {:keys [from]} (:pairs s)]
+                          (:first (find-proc ctx from))))
+        ctx (assoc ctx :alterable alterable)
+        m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)
+        r (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "resetAlter" "()V" nil nil)]
+    (.visitCode r)
+    (doseq [id alterable]
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "A$" id) "I" nil nil))
+      (.visitInsn r Opcodes/ICONST_0)
+      (.visitFieldInsn r Opcodes/PUTSTATIC cls (str "A$" id) "I"))
+    (.visitInsn r Opcodes/RETURN)
+    (.visitMaxs r 0 0)
+    (.visitEnd r)
     (doseq [p procs] (gen-paragraph cw ctx p))
     (when (seq procs) (gen-driver cw cls procs))
     (.visitCode m)
@@ -2018,6 +2055,7 @@
       (rt ctx "image" (str "(" STR ")[B"))
       (.visitFieldInsn m Opcodes/PUTSTATIC cls "WS" "[B")
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "resetAlter" "()V" false)
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))

@@ -1118,6 +1118,29 @@
                              "    STOP RUN."
                              "5. DISPLAY \"5\"."
                              "01. DISPLAY \"01\"."))))
+  (testing "ALTER changes where a paragraph's GO TO goes; STOP literal shows the literal"
+    (let [src (free-program ["01 K PIC 9."]
+                            "M. PERFORM SW THRU SW-X ALTER G TO PROCEED TO B PERFORM SW THRU SW-X"
+                            "   ALTER G TO A, H TO H3 PERFORM SW THRU SW-X PERFORM H2 THRU H2-X"
+                            "   STOP \"PAUSE\" STOP RUN."
+                            "SW. GO TO G."
+                            "G. GO TO A."
+                            "A. DISPLAY \"A\" GO TO SW-X."
+                            "B. DISPLAY \"B\"."
+                            "SW-X. EXIT."
+                            "H2. GO TO H."
+                            "H. GO TO."
+                            "H3. DISPLAY \"H3\"."
+                            "H2-X. EXIT.")
+          p (c/compile-source src)]
+      (is (= "A\nB\nA\nH3\nPAUSE\n" (run-capturing p "")))
+      (is (= "A\nB\nA\nH3\nPAUSE\n" (run-capturing p "")) "a new run starts with nothing ALTERed")))
+  (testing "a GO TO with no procedure name that was never ALTERed is an error"
+    (is (re-find #"not ALTERed"
+                 (try (run-src (free-program [] "M. GO TO H." "H. GO TO." "N. ALTER H TO N."))
+                      (catch java.lang.reflect.InvocationTargetException e (.getMessage (.getCause e))))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs an ALTER"
+                          (c/compile-source (free-program [] "M. GO TO.")))))
   (testing "a paragraph name may be qualified by its section"
     (is (= "s2 s1 s2\n"
            (run-src (program ["01 K PIC 9 VALUE 0."]

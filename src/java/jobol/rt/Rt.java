@@ -302,6 +302,10 @@ public final class Rt {
         setStr(m, off, len, edit(v, mask));
     }
 
+    public static void fail(String msg) {
+        throw new IllegalStateException(msg);
+    }
+
     public static BigDecimal round(BigDecimal v, int scale) {
         return v.setScale(scale, RoundingMode.HALF_UP);
     }
