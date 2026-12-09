@@ -115,6 +115,9 @@
       "CLBRY" (doseq [dir (cons "lib" (map #(str "lib/" %) library-names))]
                 (write-lines! (io/file root dir name) (map substitute lines)))
       "DATA*" (write-lines! (io/file root "data" name) lines)))
+  ;; SM207A: the second library's ALTLB is member ALTL1 (plus-card "+ALTL1,,,ALTLB").
+  (when-let [{:keys [lines]} (first (filter #(= ["CLBRY" "ALTL1"] [(:type %) (:name %)]) ms))]
+    (write-lines! (io/file root "lib" (second library-names) "ALTLB") (map substitute lines)))
   (filter #(= "COBOL" (:type %)) ms))
 
 ;; ---------------------------------------------------------------- compile and run

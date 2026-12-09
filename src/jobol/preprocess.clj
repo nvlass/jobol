@@ -2,6 +2,11 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]))
 
+(def ^:private debug-mark
+  "Starts a debugging line (D in column 7). COPY REPLACING and REPLACE match text across debugging
+  lines; once they are done, the lines are blanked, as there is no WITH DEBUGGING MODE."
+  \u0001)
+
 (defn- normalize-line
   "Uppercases outside literals and drops a trailing *> comment. Returns [text open-quote-char]."
   [^String s]
@@ -17,18 +22,22 @@
             (and (= c \*) (< (inc i) n) (= \> (.charAt s (inc i)))) [(str sb) nil]
             :else (do (.append sb (Character/toUpperCase c)) (recur (inc i) nil))))))))
 
-(defn- fixed-format? [lines]
-  (and (not-any? #(re-find #"(?i)>>\s*SOURCE\s+(FORMAT\s+)?(IS\s+)?FREE" %) lines)
-       (every? (fn [l] (or (str/blank? l)
-                           (re-matches #"[0-9 ]{6}([ *\-/dD$].*)?" l)))
-               lines)))
+(defn- fixed-format?
+  "No >>SOURCE FREE, every line has an indicator in column 7, and most have digits or spaces in the
+  sequence area (which may hold any characters)."
+  [lines]
+  (let [code (remove str/blank? lines)]
+    (and (not-any? #(re-find #"(?i)>>\s*SOURCE\s+(FORMAT\s+)?(IS\s+)?FREE" %) lines)
+         (every? #(re-matches #"(?s).{0,6}|.{6}[ *\-/dD$].*" %) code)
+         (>= (* 10 (count (filter #(re-matches #"[0-9 ]{6}([ *\-/dD$].*)?" %) code))) (* 9 (count code))))))
 
 (defn- fixed-line [l]
   (let [l (if (> (count l) 72) (subs l 0 72) l)]
     (if (< (count l) 7)
       [:code ""]
       (case (.charAt ^String l 6)
-        (\* \/ \D \d) [:comment]
+        (\* \/) [:comment]
+        (\D \d) [:debug (subs l 7)]
         \- (let [t (str/triml (subs l 7))] [:cont t (- 65 (- (count (subs l 7)) (count t)))])
         [:code (subs l 7)]))))
 
@@ -53,11 +62,16 @@
               warnings (cond-> warnings dangling (conj (unclosed-literal-warning lines open-at)))]
           (case kind
             :comment (recur (inc i) (conj out "") prev-idx width open-quote open-at warnings)
+            :debug (recur (inc i) (conj out (str debug-mark (first (normalize-line text)))) prev-idx width open-quote open-at warnings)
             :code (let [[t q] (normalize-line text)]
                     (recur (inc i) (conj out t) (count out) 65 q (when q i) warnings))
             :cont (let [prev (get out prev-idx "")
                         ;; a continued literal runs to column 72; the continuation resumes after its quote
-                        [joined width] (if (and open-quote (seq text) (= (first text) open-quote))
+                        ;; a literal closed exactly at column 72, continued with a quote: the two quotes
+                        ;; are a doubled quote split across the lines, and the literal goes on
+                        split-quote (and (nil? open-quote) (= (count prev) width) (seq text)
+                                         (#{\" \'} (first text)) (= (last prev) (first text)))
+                        [joined width] (if (or split-quote (and open-quote (seq text) (= (first text) open-quote)))
                                          [(str (format (str "%-" width "s") prev) (subs text 1)) (+ width cont-width -1)]
                                          (let [p (str/trimr prev)] [(str p text) (+ (count p) cont-width)]))
                         [t q] (normalize-line joined)]
@@ -100,7 +114,7 @@
 
 (def ^:private literal-re "\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
 (def ^:private copy-re (re-pattern (str "(?s)(" literal-re ")|(?<![A-Z0-9-])COPY(?![A-Z0-9-])")))
-(def ^:private token-re (re-pattern (str "(?s)\\G\\s*(==.*?==|" literal-re "|\\.(?=\\s|$)|[^\\s.]+)")))
+(def ^:private token-re (re-pattern (str "(?s)\\G\\s*(==.*?==|" literal-re "|[+-]?[0-9]*\\.[0-9]+|\\.(?=\\s|$)|[^\\s.]+)")))
 
 (defn- next-token [^String s pos origin]
   (let [m (re-matcher token-re s)]
@@ -112,19 +126,39 @@
 
 (defn- operand-text [t]
   (if (str/starts-with? t "==")
-    (str/trim (str/replace (subs t 2 (- (count t) 2)) #"\s+" " "))
+    (-> (subs t 2 (- (count t) 2))
+        (str/replace (re-pattern (str "(" literal-re ")|[,;](?=\\s|$)")) (fn [[_ lit]] (or lit " ")))
+        (str/replace #"\s+" " ")
+        str/trim)
     t))
+
+(defn- next-operand
+  "A REPLACING operand: pseudo-text, a literal, or a word with any OF/IN qualifiers and subscripts."
+  [s pos origin]
+  (let [[t pos] (next-token s pos origin)
+        parens #(- (count (filter #{\(} %)) (count (filter #{\)} %)))]
+    (if (or (= t ".") (str/starts-with? t "==") (literal? t))
+      [t pos]
+      (loop [words [t], pos pos, depth (parens t)]
+        (let [[n pos'] (next-token s pos origin)]
+          (cond
+            (pos? depth) (recur (conj words n) pos' (+ depth (parens n)))
+            (#{"OF" "IN"} n) (let [[q pos''] (next-token s pos' origin)]
+                               (recur (conj words n q) pos'' (parens q)))
+            (str/starts-with? n "(") (recur (conj words n) pos' (parens n))
+            :else [(str/join " " words) pos]))))))
 
 (defn- parse-replacing [s pos origin]
   (loop [pos pos, acc []]
-    (let [[t pos] (next-token s pos origin)]
+    (let [pos0 pos
+          [t pos] (next-token s pos origin)]
       (if (= t ".")
         [acc pos]
         (let [[mode [from pos]] (if (#{"LEADING" "TRAILING"} t)
-                                  [(keyword (str/lower-case t)) (next-token s pos origin)]
-                                  [:whole [t pos]])
+                                  [(keyword (str/lower-case t)) (next-operand s pos origin)]
+                                  [:whole (next-operand s pos0 origin)])
               [by pos] (next-token s pos origin)
-              [to pos] (next-token s pos origin)]
+              [to pos] (next-operand s pos origin)]
           (when (not= "BY" by) (fail origin (str "COPY REPLACING: expected BY, got " by)))
           (recur pos (conj acc {:mode mode :from (operand-text from) :to (operand-text to)})))))))
 
@@ -158,7 +192,7 @@
 
 (defn- replacement-pattern [{:keys [mode from]}]
   (let [word-char? #(re-matches #"[A-Z0-9-]" (str %))
-        body (str/join "\\s+" (map #(java.util.regex.Pattern/quote %) (str/split from #" ")))
+        body (str/join "(?:[\\s\u0001]|[,;](?=\\s))+" (map #(java.util.regex.Pattern/quote %) (str/split from #" ")))
         before (when (and (not= mode :trailing) (word-char? (first from))) "(?<![A-Z0-9-])")
         after (when (and (not= mode :leading) (word-char? (last from))) "(?![A-Z0-9-])")]
     (str before body after)))
@@ -294,7 +328,7 @@
                 (apply-replace-statements (str/join "\n" (map first out)) origins)
                 (catch clojure.lang.ExceptionInfo e
                   (throw (ex-info (ex-message e) (assoc (ex-data e) :warnings @warnings) e))))]
-     {:text text
+     {:text (str/replace text #"(?m)^\u0001[^\n]*" "")
       :origins origins
       :warnings @warnings})))
 

@@ -79,7 +79,13 @@
 (deftest fixed-format-preprocessing
   (is (= "\n       DISPLAY \"A\"" (preprocess "000100* comment\n000200        display \"A\"")))
   (testing "free format is detected and *> comments are dropped"
-    (is (= "\nDISPLAY 'x'  " (preprocess ">>SOURCE FORMAT FREE\ndisplay 'x'  *> hi")))))
+    (is (= "\nDISPLAY 'x'  " (preprocess ">>SOURCE FORMAT FREE\ndisplay 'x'  *> hi"))))
+  (testing "the sequence area may hold any characters"
+    (is (= (str (apply str (repeat 9 "\n")) "    DISPLAY \"A\"")
+           (preprocess (str/join "\n" (concat (repeat 9 "000100*") ["*/+(>'     display \"A\""]))))))
+  (testing "a literal closed in column 72 and continued with a quote holds a doubled quote"
+    (is (= (str "    DISPLAY \"" (apply str (repeat 51 "X")) "\"\"C\".\n")
+           (preprocess (str "000100     DISPLAY \"" (apply str (repeat 51 "X")) "\"\n000200-    \"\"C\".\n"))))))
 
 (deftest perform-semantics
   (testing "a paragraph runs inline by fall-through and again when performed"
@@ -295,6 +301,19 @@
                                             "       01 Y-OLD PIC 9 VALUE 3.\n")}
                            ["COPY VARS REPLACING ==X== BY ==A== LEADING ==Y== BY ==B==."]
                            "    DISPLAY A \"|\" X-OLD \"|\" B-OLD."))))
+  (testing "REPLACING operands may be qualified, subscripted or decimal"
+    (is (= "2.25|0.00\n"
+           (run-with-books {"show.cpy" "           MOVE 1.5 TO N OF G DISPLAY N OF G \"|\" N.\n"}
+                           ["01 G. 05 N PIC 9V99." "01 H. 05 M PIC 9V99 OCCURS 2."]
+                           "    COPY SHOW REPLACING N OF G BY M (2) 1.5 BY 2.25."))))
+  (testing "pseudo-text matches across debugging lines, which are dropped afterwards"
+    (let [book {"bk.cpy" "           DISPLAY \"A\"\n      D    DISPLAY \"B\"\n           DISPLAY \"C\".\n"}]
+      (is (= "A\nC\n" (run-with-books book [] "    COPY BK.")))
+      (is (= "X\nC\n" (run-with-books book [] "    COPY BK REPLACING ==DISPLAY \"A\" DISPLAY \"B\"=="
+                                        "        BY ==DISPLAY \"X\"==.")))))
+  (testing "in REPLACE, a comma or semicolon followed by a space separates like a space"
+    (is (= "B\n" (run-with-books {} [] "    REPLACE ==DISPLAY; \"A\"== BY ==DISPLAY \"B\"==."
+                                  "    DISPLAY , \"A\"." "    REPLACE OFF."))))
   (testing "COPY inside a literal is left alone"
     (is (= "COPY X.\n" (run-with-books {} [] "    DISPLAY \"COPY X.\"."))))
   (testing "errors inside a copybook point at the copybook"
