@@ -30,6 +30,7 @@
     63 "\" $$()*+,-./0123456789;<=>ABCDEFGHIJKLMNOPQRSTUVWXYZ\""
     67 "1000" 68 "1000"
     70 "STANDARD-1"
+    74 "FILE-ID" 75 "\"F075.DAT\"" 86 "PIC X(8)"
     81 "\"#$&@!~^`\""
     82 "JOBOL" 83 "JOBOL"
     84 "STANDARD"

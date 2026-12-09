@@ -191,6 +191,13 @@
                                     "    CLOSE F WITH LOCK MOVE FS TO S"
                                     "    OPEN INPUT F"
                                     "    DISPLAY S2 \"|\" S \"|\" FS."))))))
+  (testing "the obsolete VALUE OF clause is accepted and ignored"
+    (let [path (temp-path ".dat")]
+      (is (= "AB   \n"
+             (run-src (str/replace (file-program path "" ["01 V PIC X(4)."]
+                                                 "    OPEN OUTPUT F WRITE R FROM \"AB\" CLOSE F"
+                                                 "    OPEN INPUT F READ F DISPLAY R CLOSE F.")
+                                   "FD F." "FD F LABEL RECORDS STANDARD VALUE OF FILE-ID IS \"X.DAT\" VOL IS V DATA RECORD IS R."))))))
   (testing "LINAGE with FOOTING, TOP and BOTTOM: LINAGE-COUNTER, END-OF-PAGE and the page's blank lines"
     (let [path (temp-path ".txt")]
       (is (= "2-\n3-\n4E\n5E\n1E\n2-\n"

@@ -82,6 +82,7 @@ fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
           | 'DATA' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? WORD+
           | 'RECORDING' 'MODE'? 'IS'? WORD
           | 'CODE-SET' 'IS'? WORD
+          | 'VALUE' 'OF' (WORD 'IS'? (literal | WORD))+
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
 linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
