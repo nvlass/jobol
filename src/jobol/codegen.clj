@@ -233,6 +233,10 @@
     :local (do (var-insn ctx Opcodes/ALOAD (:idx e))
                (when (= :alnum (:kind e)) (rt ctx "strToNum" (str "(" STR ")" BD))))
     :neg (do (emit-num ctx (:e e)) (bd-call ctx "negate" (str "()" BD)))
+    :trunc (do (emit-num ctx (:e e))
+               (push-int ctx (:scale e))
+               (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC "java/math/RoundingMode" "DOWN" "Ljava/math/RoundingMode;")
+               (bd-call ctx "setScale" (str "(ILjava/math/RoundingMode;)" BD)))
     :bin (do (emit-num ctx (:l e))
              (emit-num ctx (:r e))
              (case (:op e)
@@ -445,6 +449,12 @@
 
       (and (= sk :numeric) (#{:numeric :edited} dk))
       (do (emit-num ctx src) (store-num ctx n dk false))
+
+      ;; a group is moved as an alphanumeric item: its bytes, left-justified, with no conversion
+      (and (= sk :group) (or (= :edited dk) (and (= :numeric dk) (zero? (:format n 0)))
+                                (and (= :alnum dk) (:alnum-mask n))))
+      (do (emit-str ctx src :raw)
+          (rt ctx "setStr" (str "([BII" STR ")V")))
 
       :else
       (do (emit-str ctx src (if (or (= sk :group) (and (= dk :group) (= :ref (:t src)))) :raw :move))
@@ -1023,7 +1033,7 @@
                     (if (= :numeric (:kind n)) 1 0) (or (:scale n) 0) (if (:signed n) 1 0)]))
                keys)))
 
-(defn- gen-sort [ctx {:keys [file keys using giving input-procedure output-procedure collating]}]
+(defn- gen-sort [ctx {:keys [op file keys using giving input-procedure output-procedure collating]}]
   (let [sort-file (find-sort ctx file)]
     (push-sort ctx sort-file)
     (invoke-sort ctx "begin" "()V")
@@ -1037,7 +1047,7 @@
                  (get-in ctx [:data :special :collate]))]
       (ldc ctx w)
       (insn ctx Opcodes/ACONST_NULL))
-    (invoke-sort ctx "sort" (str "([I" STR ")V"))
+    (invoke-sort ctx (if (= :merge op) "merge" "sort") (str "([I" STR ")V"))
     (if giving
       (gen-sort-files ctx sort-file giving "writeFile")
       (gen-call ctx (first output-procedure) (second output-procedure)))))
@@ -1575,17 +1585,25 @@
 
 (defn- gen-inspect [ctx {:keys [subject tallying replacing converting]}]
   (let [m (mv ctx)
-        push-opt #(if % (emit-str ctx % :move) (insn ctx Opcodes/ACONST_NULL))]
+        push-opt #(if % (emit-str ctx % :move) (insn ctx Opcodes/ACONST_NULL))
+        sn (data/resolve-data (:data ctx) subject)
+        ;; a signed DISPLAY item with the sign over a digit is inspected as its digits
+        punched (and (= :numeric (field-kind sn subject)) (:signed sn) (#{0 4} (:format sn 0)))
+        push-subject #(do (emit-str ctx subject :raw) (when punched (rt ctx "unpunch" (str "(" STR ")" STR))))
+        store-subject #(do (when punched
+                             (emit-str ctx subject :raw)
+                             (rt ctx "repunch" (str "(" STR STR ")" STR)))
+                           (rt ctx "setStr" (str "([BII" STR ")V")))]
     (if converting
       (let [{:keys [from to regions]} converting]
         (emit-loc ctx subject)
-        (emit-str ctx subject :raw)
+        (push-subject)
         (emit-str ctx from :move)
         (emit-str ctx to :move)
         (push-region ctx regions :before)
         (push-region ctx regions :after)
         (.visitMethodInsn m Opcodes/INVOKESTATIC "jobol/rt/Inspect" "convert" (str "(" STR STR STR STR STR ")" STR) false)
-        (rt ctx "setStr" (str "([BII" STR ")V")))
+        (store-subject))
       (let [insp (new-local ctx :obj)
             add-op (fn [counter {:keys [mode pattern by regions]}]
                      (var-insn ctx Opcodes/ALOAD insp)
@@ -1600,7 +1618,7 @@
                      (insn ctx Opcodes/POP))]
         (.visitTypeInsn m Opcodes/NEW "jobol/rt/Inspect")
         (insn ctx Opcodes/DUP)
-        (emit-str ctx subject :raw)
+        (push-subject)
         (.visitMethodInsn m Opcodes/INVOKESPECIAL "jobol/rt/Inspect" "<init>" (str "(" STR ")V") false)
         (var-insn ctx Opcodes/ASTORE insp)
         (doseq [[ci clause] (map-indexed vector tallying), op (:ops clause)]
@@ -1620,7 +1638,7 @@
           (emit-loc ctx subject)
           (var-insn ctx Opcodes/ALOAD insp)
           (.visitMethodInsn m Opcodes/INVOKEVIRTUAL "jobol/rt/Inspect" "replace" (str "()" STR) false)
-          (rt ctx "setStr" (str "([BII" STR ")V")))))))
+          (store-subject))))))
 
 (defn- shared-operand
   "The part of an arithmetic statement's result that is the same for every receiver: all of it after
@@ -1646,9 +1664,14 @@
         local (when shared {:t :local :idx (new-local ctx :obj) :kind :numeric})
         assigns (if shared (mapv #(update % :expr substitute shared local) assigns) assigns)
         rem-assign (when-let [{:keys [ref dividend divisor]} remainder]
-                     {:dst ref
-                      :expr {:t :bin :op :sub :l dividend
-                             :r {:t :bin :op :mul :l (:dst (first assigns)) :r divisor}}})
+                     (let [{:keys [dst expr rounded]} (first assigns)
+                           ;; the quotient the remainder uses is not rounded, even when the stored one is
+                           q (if rounded
+                               {:t :trunc :e expr :scale (or (:scale (data/resolve-data (:data ctx) dst)) 0)}
+                               dst)]
+                       {:dst ref
+                        :expr {:t :bin :op :sub :l dividend
+                               :r {:t :bin :op :mul :l q :r divisor}}}))
         eval-shared #(when shared (emit-num ctx shared) (var-insn ctx Opcodes/ASTORE (:idx local)))]
     (if (or on-size-error not-on-size-error)
       (let [flag (new-local ctx :int)
@@ -2065,7 +2088,8 @@
       (generate* ast opts))))
 
 (defn- program-data [ast]
-  (let [entries (:data ast)]
+  (let [area-of (into {} (for [g (:same-record ast) f g] [f (first g)]))
+        entries (map #(if-let [a (and (= 1 (:level %)) (area-of (:fd %)))] (assoc % :same-area a) %) (:data ast))]
     (assoc (data/analyze (if (some #(= "RETURN-CODE" (:name %)) entries)
                            entries
                            (concat entries [{:level 1 :name "RETURN-CODE" :pic "S9(4)"}]))

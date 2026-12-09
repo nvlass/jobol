@@ -41,8 +41,8 @@ crt-status = #'CRT(?![A-Z0-9-])' 'STATUS' 'IS'? WORD
 cursor-is = #'CURSOR(?![A-Z0-9-])' 'IS'? WORD
 mnemonic = WORD (<'IS'> WORD switch-status* | switch-status+)
 switch-status = ('ON' | 'OFF') <'STATUS'? 'IS'?> WORD
-io-section = <'INPUT-OUTPUT' 'SECTION' '.'> (<'FILE-CONTROL' '.'> select*)? <io-control>?
-io-control = 'I-O-CONTROL' '.' skipped-body
+io-section = <'INPUT-OUTPUT' 'SECTION' '.'> (<'FILE-CONTROL' '.'> select*)? io-control?
+io-control = <'I-O-CONTROL' '.'> skipped-body
 skipped-body = #'(?s)(?:(?!\b(?:INPUT-OUTPUT\s+SECTION|I-O-CONTROL|(?:DATA|PROCEDURE)\s+DIVISION)\b).)*'
 
 select = <'SELECT'> optional? WORD (select-clause | <ignored-select-clause>)* <'.'>

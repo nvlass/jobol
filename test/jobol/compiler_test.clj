@@ -675,6 +675,31 @@
 
 (defn- free-source [& lines] (str/join "\n" (cons ">>SOURCE FORMAT FREE" lines)))
 
+(deftest merge-and-same-record-area
+  (let [[a b c] (repeatedly 3 #(temp-path ".dat"))
+        src (fn [& proc]
+              (apply free-source
+                     (concat ["IDENTIFICATION DIVISION." "PROGRAM-ID. T." "ENVIRONMENT DIVISION." "INPUT-OUTPUT SECTION."
+                              "FILE-CONTROL." (str "SELECT A ASSIGN TO \"" a "\".") (str "SELECT B ASSIGN TO \"" b "\".")
+                              (str "SELECT C ASSIGN TO \"" c "\".") "SELECT S ASSIGN TO \"work\"."
+                              "I-O-CONTROL." "    SAME RECORD AREA FOR S, C."
+                              "DATA DIVISION." "FILE SECTION." "FD A. 01 AR PIC X." "FD B. 01 BR PIC X."
+                              "FD C. 01 CR PIC X." "SD S. 01 SR. 05 K PIC X."
+                              "WORKING-STORAGE SECTION." "01 OUT PIC X(5) VALUE SPACES." "01 I PIC 9 VALUE 1."
+                              "PROCEDURE DIVISION."]
+                             proc)))]
+    (testing "MERGE merges the files as they are, rather than sorting their records"
+      (is (= "12453\n"
+             (run-src (src "    OPEN OUTPUT A B"
+                           "    MOVE \"1\" TO AR WRITE AR MOVE \"5\" TO AR WRITE AR MOVE \"3\" TO AR WRITE AR"
+                           "    MOVE \"2\" TO BR WRITE BR MOVE \"4\" TO BR WRITE BR CLOSE A B"
+                           "    MERGE S ON ASCENDING KEY K USING A B GIVING C"
+                           "    OPEN INPUT C"
+                           "    PERFORM 5 TIMES READ C MOVE CR TO OUT(I:1) ADD 1 TO I END-PERFORM"
+                           "    DISPLAY OUT STOP RUN.")))))
+    (testing "SAME RECORD AREA: the files' records share one area"
+      (is (= "Q\n" (run-src (src "    MOVE \"Q\" TO CR DISPLAY SR STOP RUN.")))))))
+
 (deftest nested-programs
   (testing "a contained program sees its ancestors' GLOBAL items, unless it declares the name itself"
     (is (= "B2|OWN\nB2|7\n"
@@ -837,6 +862,26 @@
 (defn- storage-hex [^Program p from to]
   (let [^bytes ws (.get (.getField (.programClass p) "WS") nil)]
     (str/join " " (map #(format "%02X" (bit-and % 0xFF)) (take (- to from) (drop from ws))))))
+
+(deftest nucleus-corners
+  (testing "a group moves as alphanumeric bytes into numeric and edited receivers, without conversion or editing"
+    (is (= "12|123ABC \n"
+           (run-src (free-program ["01 G." "   05 GA PIC X(3) VALUE \"123\"." "   05 GB PIC XXX VALUE \"ABC\"."
+                                   "01 N PIC 99." "01 E PIC 0XXXXX0."]
+                                  "    MOVE G TO N MOVE G TO E DISPLAY N \"|\" E.")))))
+  (testing "insertion characters in a suppressed field take the fill character"
+    (is (= "-***42|    5|0000012\n"
+           (run-src (free-program ["01 X PIC -*B*99." "01 Y PIC Z/ZZ9." "01 Z PIC 0009999."]
+                                  "    MOVE -42 TO X MOVE 5 TO Y MOVE 12 TO Z DISPLAY X \"|\" Y \"|\" Z.")))))
+  (testing "REMAINDER uses the quotient truncated, even when it is stored ROUNDED"
+    (is (= "0.315|0.00590\n"
+           (run-src (free-program ["01 Q PIC 9V999." "01 R PIC 9V9(5)."]
+                                  "    DIVIDE 10 INTO 3.1459 GIVING Q ROUNDED REMAINDER R DISPLAY Q \"|\" R.")))))
+  (testing "INSPECT sees a signed DISPLAY item's digits, and keeps its sign"
+    (is (= "00|01|-12347\n"
+           (run-src (free-program ["01 S PIC S9(5) VALUE -12345." "01 C1 PIC 99 VALUE 0." "01 C2 PIC 99 VALUE 0."]
+                                  "    INSPECT S TALLYING C1 FOR ALL \"-\" C2 FOR ALL \"5\""
+                                  "    INSPECT S REPLACING ALL \"5\" BY \"7\" DISPLAY C1 \"|\" C2 \"|\" S."))))))
 
 (deftest packed-and-binary-storage
   (let [p (cob/load-source (free-program ["01 P PIC S9(5)V99 COMP-3 VALUE 123.45."

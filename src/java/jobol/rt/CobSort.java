@@ -5,12 +5,14 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
-// An SD sort file: records are collected in memory and sorted with a stable sort, which also gives
-// MERGE its required order for equal keys (inputs are concatenated in USING order).
+// An SD sort file: records are collected in memory. SORT sorts them with a stable sort; MERGE merges
+// the USING files as they are, each taken to be in order already.
 public final class CobSort {
     private final String name;
     private final int recordSize;
     private final List<byte[]> records = new ArrayList<>();
+    // where each USING file's records start in records, for MERGE
+    private final List<Integer> runs = new ArrayList<>();
     private int next;
 
     public CobSort(String name, int recordSize) {
@@ -43,6 +45,7 @@ public final class CobSort {
 
     public void begin() {
         records.clear();
+        runs.clear();
         next = 0;
     }
 
@@ -55,6 +58,29 @@ public final class CobSort {
         next = 0;
     }
 
+    // Repeatedly takes the lowest of the files' next records; on equal keys, the earlier file's.
+    public void merge(int[] keys, String weights) {
+        Comparator<byte[]> c = order(keys, weights);
+        int n = runs.size();
+        int[] pos = new int[n], end = new int[n];
+        for (int i = 0; i < n; i++) {
+            pos[i] = runs.get(i);
+            end[i] = i + 1 < n ? runs.get(i + 1) : records.size();
+        }
+        List<byte[]> out = new ArrayList<>(records.size());
+        while (true) {
+            int best = -1;
+            for (int i = 0; i < n; i++) {
+                if (pos[i] < end[i] && (best < 0 || c.compare(records.get(pos[i]), records.get(pos[best])) < 0)) best = i;
+            }
+            if (best < 0) break;
+            out.add(records.get(pos[best]++));
+        }
+        records.clear();
+        records.addAll(out);
+        next = 0;
+    }
+
     public int returnRecord(byte[] m, int off) {
         if (next >= records.size()) return 10;
         System.arraycopy(records.get(next++), 0, m, off, recordSize);
@@ -63,6 +89,7 @@ public final class CobSort {
 
     public void addFile(CobFile f, String path) {
         CobFile.check(f.open(path, CobFile.INPUT), 30, f.toString(), "SORT/MERGE USING: OPEN");
+        runs.add(records.size());
         byte[] buf = new byte[Math.max(recordSize, f.recordSize())];
         int st;
         while ((st = f.read(buf, 0, CobFile.NEXT, 0, 0)) < 10) {

@@ -20,7 +20,7 @@
 ;; Values for the suite's XXXXXnnn placeholders (the "X-cards" EXEC85 substitutes).
 (def ^:private x-cards
   (merge
-   (into {} (for [n (concat (range 1 31) [44 45 46 49 58 60 61 62 64 65 92])]
+   (into {} (for [n (concat (range 1 31) [44 45 46 49 58 60 61 62 92])]
               [n (format "\"F%03d.DAT\"" n)]))
    {31 "\"PASSWORD1\"" 33 "\"PASSWORD2\""
     47 (first library-names) 48 (second library-names)
@@ -28,7 +28,9 @@
     55 "\"REPORT.OUT\""
     56 "SYSOUT" 57 "SYSIN" 73 "C01"
     63 "\" $$()*+,-./0123456789;<=>ABCDEFGHIJKLMNOPQRSTUVWXYZ\""
-    67 "1000" 68 "1000"
+    ;; ST144A: the native (ASCII) collating sequence in descending order, as the program's sample card
+    64 "\"ZYXWVUTSRQPONMLKJIHGFEDCBA>=<;9876543210/.-,+*)($$ \""
+    65 "1000" 67 "1000" 68 "1000"
     70 "STANDARD-1"
     74 "FILE-ID" 75 "\"F075.DAT\"" 86 "PIC X(8)"
     81 "\"#$&@!~^`\""

@@ -93,6 +93,26 @@ public final class Rt {
         return s.getBytes(StandardCharsets.ISO_8859_1);
     }
 
+    // INSPECT on a signed DISPLAY item sees its digits: an overpunched digit ('p'..'y') reads as plain.
+    public static String unpunch(String s) {
+        StringBuilder b = new StringBuilder(s);
+        for (int i = 0; i < b.length(); i++) {
+            char c = b.charAt(i);
+            if (c >= 'p' && c <= 'y') b.setCharAt(i, (char) (c - 0x40));
+        }
+        return b.toString();
+    }
+
+    // ... and the sign goes back where it was once INSPECT has changed the digits.
+    public static String repunch(String changed, String original) {
+        StringBuilder b = new StringBuilder(changed);
+        for (int i = 0; i < Math.min(b.length(), original.length()); i++) {
+            char o = original.charAt(i), c = b.charAt(i);
+            if (o >= 'p' && o <= 'y' && c >= '0' && c <= '9') b.setCharAt(i, (char) (c + 0x40));
+        }
+        return b.toString();
+    }
+
     public static BigDecimal num(String lit) {
         return new BigDecimal(lit);
     }
@@ -468,10 +488,14 @@ public final class Rt {
                 }
                 return sb.toString();
             }
+            // whether a Z, * or floating symbol has come before: insertion characters there, before
+            // any significant digit, are replaced by the fill character
+            boolean suppressing = false;
             for (int i = 0; i < n; i++) {
                 char c = mask.charAt(i);
                 boolean inFloat = i >= fltStart && i < fltEnd;
                 if (inFloat && c == flt) {
+                    suppressing = true;
                     if (i == fltStart) { floatSlot = out.length(); out.append(' '); continue; }
                     char d = ds.charAt(di++);
                     if (!sig && d == '0') { floatSlot = out.length(); out.append(' '); }
@@ -481,6 +505,7 @@ public final class Rt {
                 switch (c) {
                     case '9': place(); out.append(ds.charAt(di++)); break;
                     case 'Z': case '*': {
+                        suppressing = true;
                         char d = ds.charAt(di++);
                         if (!sig && d == '0') out.append(c == '*' ? '*' : ' ');
                         else { place(); out.append(d); }
@@ -492,7 +517,12 @@ public final class Rt {
                         break;
                     case '.': place(); out.append('.'); break;
                     case 'V': place(); break;
-                    case 'B': if (!sig && floatSlot >= 0) floatSlot = out.length(); out.append(' '); break;
+                    case 'B': case '0': case '/':
+                        if (!sig && suppressing) {
+                            if (floatSlot >= 0) floatSlot = out.length();
+                            out.append(fillCh);
+                        } else out.append(c == 'B' ? ' ' : c);
+                        break;
                     case '+': out.append(neg ? '-' : '+'); break;
                     case '-': out.append(neg ? '-' : ' '); break;
                     case 'C':

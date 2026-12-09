@@ -122,7 +122,13 @@
                  {:mnemonics (if mnemonic {mnemonic system} {})
                   :switches (into {} (for [[on c] statuses] [c {:switch system :on on}]))}))
    :switch-status (fn [s c] [(= s "ON") c])
-   :io-section (fn [& selects] {:files (vec selects)})
+   :io-section (fn [& xs] (apply merge {:files (vec (remove :same-record xs))} (filter :same-record xs)))
+   ;; SAME RECORD AREA FOR f1 f2 ...: the files' records share one area. Other I-O-CONTROL entries
+   ;; (SAME [SORT] AREA, MULTIPLE FILE, RERUN) do not change what a program sees.
+   :io-control (fn [body]
+                 {:same-record (vec (for [[_ names] (re-seq #"\bSAME\s+RECORD\s+(?:AREA\s+)?(?:FOR\s+)?((?:[A-Z0-9][A-Z0-9-]*[\s,]*)+?)(?=\.|\bSAME\b|\bMULTIPLE\b|\bRERUN\b|$)" body)]
+                                      (vec (remove #{"FOR"} (str/split (str/trim names) #"[\s,]+")))))})
+   :skipped-body identity
    :select (fn [& xs]
              (let [[opt xs] (if (= :optional (first xs)) [true (rest xs)] [false xs])]
                (apply merge-with (fn [a b] (if (vector? a) (into a b) b))
