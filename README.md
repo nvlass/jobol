@@ -66,17 +66,17 @@ Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, `EXEC SQL`/`CICS`, EBCDI
 
 | Module | Programs | Compile | All tests pass | Tests passed | Tests failed |
 |---|---:|---:|---:|---:|---:|
-| NC (nucleus) | 95 | 87 | 80 | 4234 | 9 |
-| SQ (sequential files) | 85 | 82 | 69 | 489 | 6 |
-| RL (relative files) | 35 | 34 | 31 | 1826 | 1 |
-| IX (indexed files) | 42 | 41 | 29 | 465 | 41 |
+| NC (nucleus) | 95 | 93 | 83 | 4344 | 8 |
+| SQ (sequential files) | 85 | 85 | 69 | 489 | 6 |
+| RL (relative files) | 35 | 35 | 31 | 1826 | 1 |
+| IX (indexed files) | 42 | 42 | 29 | 465 | 41 |
 | ST (sort/merge) | 40 | 40 | 26 | 270 | 9 |
 | SM (COPY, REPLACE) | 17 | 15 | 10 | 268 | 2 |
 | IC (CALL) | 47 | 42 | 19 | 220 | 1 |
 | IF (intrinsic functions) | 45 | 45 | 42 | 732 | 0 |
-| **All** | **406** | **386** | **306** | **8504** | **69** |
+| **All** | **406** | **397** | **309** | **8614** | **68** |
 
-36 of the IX failures are in four programs (IX207A, IX208A, IX216A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. The three IF programs that do not pass (IF401M–IF403M) check that a compiler flags high-subset features; they produce no report. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
+36 of the IX failures are in four programs (IX207A, IX208A, IX216A, IX217A) that need optional code the harness leaves out: their keys, or a fresh file instead of one an earlier program wrote. Many "M" programs (IF401M–IF403M, NC302M, SQ302M and others) only check that a compiler flags obsolete or nonstandard features; they compile and run but produce no report. Most programs that fail do not compile because they use something from the list above; the harness ranks those by how many programs they block.
 
 ## Documentation
 

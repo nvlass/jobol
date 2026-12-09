@@ -59,7 +59,7 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 ## Procedure division
 
 - **Structure:** paragraphs and sections, `DECLARATIVES`, `PROCEDURE DIVISION USING …`. Paragraph and section names may be all digits (`GO TO 3 4 5 DEPENDING ON N`), and a paragraph name may be qualified by its section (`PERFORM P OF S`, `GO TO P IN S`); unqualified, the one in the current section is used first.
-- **Data movement:** `MOVE` (elementary and group, with COBOL truncation, padding and editing), `INITIALIZE`, `SET … TO TRUE`, `SET … TO value`, `SET index … UP BY | DOWN BY n`.
+- **Data movement:** `MOVE` (elementary and group, with COBOL truncation, padding and editing), `INITIALIZE [REPLACING ALPHABETIC | ALPHANUMERIC | NUMERIC | ALPHANUMERIC-EDITED | NUMERIC-EDITED [DATA] BY value …]` (numeric items become zero and the others spaces, through their editing pictures; with `REPLACING`, only items of the categories named change; `FILLER` and index items are left alone), `SET … TO TRUE`, `SET … TO value`, `SET index … UP BY | DOWN BY n`.
 - **`CORRESPONDING`** (or `CORR`): `MOVE CORR a TO b`, `ADD CORR a TO b [ROUNDED]`, `SUBTRACT CORR a FROM b [ROUNDED]`, the last two with `ON SIZE ERROR`. Items of the two groups pair up when they have the same name and the same qualifiers below `a` and `b`; `FILLER` and items with `REDEFINES` or `OCCURS` are left out, with everything under them. `MOVE` takes pairs where at least one item is elementary, `ADD` and `SUBTRACT` pairs of elementary numeric items.
 - **Tables:**
   - `SEARCH table [VARYING item] [AT END …] WHEN condition … [WHEN …] [END-SEARCH]`: a linear search from the current value of the table's first index (or the `VARYING` item, when that is one of the table's own indexes) to the end of the table. The first `WHEN` that is true runs, and the index is left pointing at the entry it matched. A `VARYING` item that is not one of the table's indexes is incremented in step.
@@ -129,6 +129,11 @@ Some behaviour differs between COBOL compilers. A switch chooses one; the defaul
 | Switch | Values | What it changes |
 |---|---|---|
 | `accept` | `truncate-move` (GnuCOBOL), `characters` (IBM) | `ACCEPT` into a numeric `DISPLAY` item. `truncate-move` cuts the input to the item's size, keeping the left part, then moves it as a number: `42` into `9(5)` is `00042`, and `0123456789` into `9(9)` is `012345678`. `characters` stores the characters left-justified with no conversion, as IBM Enterprise COBOL and a strict reading of COBOL-85 do: `42` into `9(5)` is `42   `, which is not valid numeric data. |
+
+Candidates for further switches (not implemented):
+
+- **Invalid numeric `DISPLAY` data**, as left by `accept=characters` or a `REDEFINES`. jobol reads any byte that is not a digit as `0`, so `42   ` in a `9(5)` item is 42000 in `DISPLAY`, arithmetic and comparisons. IBM shows the bytes as they are in `DISPLAY` and stops with a data exception (S0C7) in arithmetic; its options for invalid zoned data change some of this. A switch could choose between reading it as zeros, raising an error, or IBM's behaviour.
+- **Dialect presets** (`-f dialect=ibm`) that set several switches at once, as GnuCOBOL's `-std` configurations do.
 
 ## Not supported yet
 

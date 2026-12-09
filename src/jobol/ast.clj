@@ -231,7 +231,10 @@
    :prompt (fn ([] {:attrs #{"PROMPT"}}) ([c] {:attrs #{"PROMPT"} :prompt (:v c)}))
    :move (fn [src & dsts] {:op :move :src src :dsts (vec dsts)})
    :move-corr (fn [src & dsts] {:op :move-corr :src src :dsts (vec dsts)})
-   :initialize (fn [& refs] {:op :initialize :refs (vec refs)})
+   :initialize (fn [& xs] (cond-> {:op :initialize :refs (vec (remove :category xs))}
+                            (some :category xs) (assoc :replacing (into {} (map (juxt :category :value)) (filter :category xs)))))
+   :init-replacing (fn [c v] {:category c :value v})
+   :init-category (fn [c] (keyword (str/lower-case c)))
    :set-true (fn [& refs] {:op :set-true :refs (vec refs)})
    :set-switch (fn [& settings] {:op :set-switch :settings (vec settings)})
    :switch-setting (fn [& xs] {:names (vec (butlast xs)) :on (= "ON" (last xs))})

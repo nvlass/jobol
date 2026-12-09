@@ -380,6 +380,30 @@
           (store-str ctx n k)))
     (store-str ctx n k)))
 
+(def ^:private zero-fig {:t :fig :v :zero})
+(def ^:private space-fig {:t :fig :v :space})
+
+(defn- gen-initialize-replacing
+  "INITIALIZE ... REPLACING: only the elementary items of the categories named are changed, each by a MOVE."
+  [ctx r replacing]
+  (let [n (emit-loc ctx r)
+        mem (new-local ctx :obj)
+        off (new-local ctx :int)]
+    (insn ctx Opcodes/POP)
+    (var-insn ctx Opcodes/ISTORE off)
+    (var-insn ctx Opcodes/ASTORE mem)
+    (doseq [[rel t] (data/initialize-targets (:data ctx) (:id n))
+            :let [v (replacing (data/category t))]
+            :when v]
+      (var-insn ctx Opcodes/ALOAD mem)
+      (var-insn ctx Opcodes/ILOAD off)
+      (push-int ctx rel)
+      (insn ctx Opcodes/IADD)
+      (push-int ctx (data/num-len t))
+      (if (#{:numeric :edited} (:kind t))
+        (do (emit-num ctx v) (store-num ctx t (:kind t) false))
+        (do (emit-str ctx v :move) (store-alnum ctx t))))))
+
 (defn- gen-move [ctx src dst]
   (let [sk (kind ctx src)
         n (emit-loc ctx (assoc dst :receiving true))
@@ -1640,9 +1664,14 @@
     :move (doseq [d (:dsts s)] (gen-move ctx (:src s) d))
     :initialize (doseq [r (:refs s)]
                   (when (:refmod r) (fail ctx "INITIALIZE of a reference-modified item"))
-                  (let [n (emit-loc ctx r)]
-                    (ldc-long-string ctx (latin1 (data/initialize-template (:data ctx) (:id n))))
-                    (rt ctx "copyIn" (str "([BII" STR ")V"))))
+                  (if-let [replacing (or (:replacing s)
+                                         (when (data/initialize-skips? (:data ctx) (data/resolve-data (:data ctx) r))
+                                           {:numeric zero-fig :numeric-edited zero-fig :alphanumeric space-fig
+                                            :alphanumeric-edited space-fig :alphabetic space-fig}))]
+                    (gen-initialize-replacing ctx r replacing)
+                    (let [n (emit-loc ctx r)]
+                      (ldc-long-string ctx (latin1 (data/initialize-template (:data ctx) (:id n))))
+                      (rt ctx "copyIn" (str "([BII" STR ")V")))))
     :set-switch (doseq [{:keys [names on]} (:settings s), nm names]
                   (ldc ctx (or (get-in ctx [:data :special :mnemonics nm])
                                (fail ctx (str nm " is not a switch of SPECIAL-NAMES"))))

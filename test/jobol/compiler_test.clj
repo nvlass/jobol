@@ -1089,6 +1089,17 @@
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
 
 (deftest data-clauses
+  (testing "INITIALIZE: alphanumeric-edited items get their insertions, FILLER is kept, REPLACING changes only the categories named"
+    (is (= "[     /  ][000000][  $0.00][          ][Z]\n[     /  ][001234][  $0.00][AAAAAA    ][QQ][ZZ][-]\n"
+           (run-src (free-program ["01 G." "  03 E PIC XXBXX/XX." "  03 N PIC 9(6)." "  03 NE PIC $(3)9.99." "  03 A PIC A(10)."
+                                   "  03 T OCCURS 2. 05 X PIC XX." "  03 FILLER PIC X."
+                                   "01 R REDEFINES G PIC X(36)." "01 V PIC 9(4) VALUE 1234."]
+                                  "    MOVE ALL \"Z\" TO G INITIALIZE G"
+                                  "    DISPLAY \"[\" E \"][\" N \"][\" NE \"][\" A \"][\" R(36:1) \"]\" MOVE \"-\" TO R(36:1)"
+                                  "    MOVE \"QQ\" TO X(1) MOVE \"ZZ\" TO X(2) MOVE ALL \"*\" TO A"
+                                  "    INITIALIZE G REPLACING NUMERIC DATA BY V ALPHABETIC BY \"AAAAAA\""
+                                  "    INITIALIZE X(2) REPLACING ALPHANUMERIC BY \"ZZ\""
+                                  "    DISPLAY \"[\" E \"][\" N \"][\" NE \"][\" A \"][\" X(1) \"][\" X(2) \"][\" R(36:1) \"]\".")))))
   (testing "an alphanumeric VALUE on a numeric DISPLAY item is stored as characters; not on a binary one"
     (is (= "007 8\n"
            (run-src (free-program ["77 D PIC 999 VALUE \"007\"."]

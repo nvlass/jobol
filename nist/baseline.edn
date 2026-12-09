@@ -198,7 +198,7 @@
  "NC220M" :pass,
  "NC221A" :pass,
  "NC222A" :pass,
- "NC223A" :parse,
+ "NC223A" :pass,
  "NC224A" :pass,
  "NC225A" :pass,
  "NC231A" :pass,
