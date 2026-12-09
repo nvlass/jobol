@@ -41,7 +41,7 @@
                e))))
 
 (def ^:private call-paths
-  "Program -> {:dirs [..] :copy-paths [..]}: where its CALLs look for source not loaded yet."
+  "Program -> {:dirs [..] :copy-paths [..] :options {..}}: where its CALLs look for source not loaded yet."
   (java.util.Collections/synchronizedMap (java.util.WeakHashMap.)))
 
 (def ^:dynamic *screen*
@@ -66,9 +66,9 @@
 (defn- with-console [^Program p f]
   (let [line-console (console *out* *in*)
         prev (Rt/setConsole (if-let [^VirtualScreen s *screen*] (.setInput s line-console) line-console))
-        {:keys [dirs copy-paths]} (.get ^java.util.Map call-paths p)
+        {:keys [dirs copy-paths options]} (.get ^java.util.Map call-paths p)
         prev-resolver (Rt/setResolver (when (seq dirs)
-                                        (c/source-resolver dirs {:copy-paths copy-paths
+                                        (c/source-resolver dirs {:copy-paths copy-paths :options options
                                                                  :on-warnings print-warnings})))]
     (try (f)
          (catch RuntimeException e
@@ -90,14 +90,14 @@
   "Compiles once; returns a fn that loads an independent copy (own storage, own subprograms) per call.
   register: also make the copy's programs callable by name from anywhere (last one loaded wins)."
   [compiled dirs opts register]
-  (let [with (mapv #(c/compile-file % (select-keys opts [:copy-paths])) (:with opts))]
+  (let [with (mapv #(c/compile-file % (select-keys opts [:copy-paths :options])) (:with opts))]
     (run! (comp print-warnings :warnings) (cons compiled with))
     (fn []
       (let [loader (c/new-loader)
             classes (concat (c/load-classes compiled loader) (mapcat #(c/load-classes % loader) with))
             p (Program/of (first classes))]
         (when register (run! #(Rt/register %) classes))
-        (.put ^java.util.Map call-paths p {:dirs (vec dirs) :copy-paths (:copy-paths opts)})
+        (.put ^java.util.Map call-paths p {:dirs (vec dirs) :copy-paths (:copy-paths opts) :options (:options opts)})
         p))))
 
 (defn- file-dirs [path opts]
@@ -113,7 +113,7 @@
 (defn load-program
   "Compiles a COBOL file and loads it without running it; every program in the file becomes callable.
   CALLs of programs not loaded yet compile NAME.cbl from :call-paths, then the file's directory.
-  opts: :copy-paths, :call-paths, :with (more COBOL files to load alongside, e.g. subprograms)."
+  opts: :copy-paths, :call-paths, :with (more COBOL files to load alongside, e.g. subprograms), :options (switches)."
   (^Program [path] (load-program path {}))
   (^Program [path opts] ((factory (c/compile-file path opts) (file-dirs path opts) opts true))))
 

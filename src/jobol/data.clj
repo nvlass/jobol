@@ -135,6 +135,9 @@
         nodes (assoc-in nodes [id :dims] dims)]
     (reduce #(add-dims %1 %2 dims) nodes (:children n))))
 
+(defn- record-fd [nodes id]
+  (:fd (nodes (last (take-while pos? (iterate #(:parent (nodes %)) id))))))
+
 (defn- ancestors-of [nodes id]
   (->> (iterate #(:parent (nodes %)) (:parent (nodes id)))
        (take-while some?)
@@ -206,7 +209,9 @@
                           [fd {:offset (:offset (first recs))
                                :size (apply max (map :size recs))
                                :first-record (:id (first recs))}]))
-     :by-name (group-by :name (map #(assoc % :path (concat (ancestors-of nodes (:id %)) (some-> (:qualifier %) list)))
+     ;; A file's records can also be qualified by the file name: PRINT-REC IN PRINT-FILE.
+     :by-name (group-by :name (map #(assoc % :path (concat (ancestors-of nodes (:id %))
+                                                           (some-> (or (:qualifier %) (record-fd nodes (:id %))) list)))
                                    named))
      :conds (group-by :name (for [n nodes, c (:conds n)]
                               (assoc c :parent (:id n) :path (cons (:name n) (ancestors-of nodes (:id n))))))}))
@@ -327,7 +332,9 @@
             (init-node! bs nodes k (+ base (- (:offset kn) (:offset n)) (* i (:size kn))) values?))
           (when-let [v (and values? (first (:values n)))]
             (write-literal! bs n base (:lo v))))
-      (do (write-literal! bs n base (if (= :alnum (:kind n)) {:t :fig :v :space} {:t :fig :v :zero}))
+      (do (if-let [mask (:alnum-mask n)]
+            (Rt/setAlnumEdited bs (int base) (int (:size n)) "" ^String mask)
+            (write-literal! bs n base (if (= :alnum (:kind n)) {:t :fig :v :space} {:t :fig :v :zero})))
           (when-let [v (and values? (first (:values n)))]
             (write-literal! bs n base (:lo v)))))))
 
@@ -337,6 +344,38 @@
   (let [bs (byte-array size)]
     (init-node! bs nodes 0 0 true)
     bs))
+
+(defn category
+  "The category INITIALIZE ... REPLACING names an elementary item by."
+  [n]
+  (case (:kind n)
+    :numeric :numeric
+    :edited :numeric-edited
+    :alnum (cond (:alnum-mask n) :alphanumeric-edited
+                 (some->> (:pic n) expand-pic (re-matches #"A+")) :alphabetic
+                 :else :alphanumeric)
+    nil))
+
+(defn initialize-targets
+  "[offset node] of each elementary item INITIALIZE changes, every occurrence; not REDEFINES, FILLER or indexes."
+  [{:keys [nodes]} id]
+  (letfn [(walk [k base]
+            (let [n (nodes k)]
+              (if (seq (:children n))
+                (for [c (:children n)
+                      :let [cn (nodes c)]
+                      :when (and (not (:redefines cn)) (:name cn))
+                      i (range (or (:occurs cn) 1))
+                      t (walk c (+ base (- (:offset cn) (:offset n)) (* i (:size cn))))]
+                  t)
+                (when-not (:index n) [[base n]]))))]
+    (walk id 0)))
+
+(defn initialize-skips?
+  "Whether a node holds an elementary FILLER or index item, which INITIALIZE must leave unchanged."
+  [{:keys [nodes]} n]
+  (some #(and (empty? (:children %)) (not= (:id %) (:id n)) (or (nil? (:name %)) (:index %)))
+        (tree-seq (comp seq :children) #(map nodes (:children %)) n)))
 
 (defn initialize-template
   "Bytes INITIALIZE writes into one occurrence of a node: zeros for numerics, spaces otherwise."

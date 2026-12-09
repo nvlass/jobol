@@ -82,6 +82,7 @@ fd-clause = 'RECORD' 'CONTAINS'? integer ('TO' integer)? 'CHARACTERS'?
           | 'DATA' ('RECORD' | 'RECORDS') ('IS' | 'ARE')? WORD+
           | 'RECORDING' 'MODE'? 'IS'? WORD
           | 'CODE-SET' 'IS'? WORD
+          | 'VALUE' 'OF' (WORD 'IS'? (literal | WORD))+
 storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
 linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
 
@@ -129,11 +130,11 @@ paragraph = proc-word <'.'> sentence*
 sentence = statement+ <'.'> | <'.'>
 end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 
-<statement> = display | display-screen | accept | accept-screen | move | move-corr | initialize | set-true | set-to | set-switch | set-by
+<statement> = display | display-screen | accept | accept-from | accept-screen | move | move-corr | initialize | set-true | set-to | set-switch | set-by
             | search | search-all
             | add-to | add-giving | add-corr | sub-from | sub-giving | sub-corr | mul-by | mul-giving
             | div-into | div-into-giving | div-by-giving | compute
-            | if | evaluate | perform | goto | goto-depending
+            | if | evaluate | perform | goto | goto-depending | goto-altered | alter | stop-literal
             | open | close | read | write | rewrite | delete | start
             | sort | merge | release | return
             | call | cancel
@@ -149,6 +150,8 @@ end-program = 'END' 'PROGRAM' (WORD | string-lit) '.'
 display = <'DISPLAY'> operand+ <('UPON' WORD)?> no-advancing? <'END-DISPLAY'?>
 no-advancing = <'WITH'? 'NO' 'ADVANCING'>
 accept = <'ACCEPT'> ref <'END-ACCEPT'?>
+(* FROM DATE, DAY, DAY-OF-WEEK or TIME, or from a device: a mnemonic name, SYSIN or CONSOLE. *)
+accept-from = <'ACCEPT'> ref <'FROM'> WORD #'(?:YYYYMMDD|YYYYDDD)(?![A-Z0-9-])'? <'END-ACCEPT'?>
 
 (* Screen I/O in the Micro Focus / ACUCOBOL style. Each group of operands is followed by its
    position and attributes: DISPLAY "NAME:" AT 0510 WITH HIGHLIGHT NAME LINE 5 COL 20. *)
@@ -172,7 +175,9 @@ prompt = <'PROMPT' ('CHARACTER'? 'IS'?)> string-lit?
 move = <'MOVE'> operand <'TO'> ref+
 move-corr = <'MOVE' corr> ref <'TO'> ref+
 corr = 'CORRESPONDING' | 'CORR'
-initialize = <'INITIALIZE'> ref+
+initialize = <'INITIALIZE'> ref+ (<'REPLACING'> init-replacing+)?
+init-replacing = init-category <'DATA'? 'BY'> operand
+init-category = 'ALPHABETIC' | 'ALPHANUMERIC' | 'NUMERIC' | 'ALPHANUMERIC-EDITED' | 'NUMERIC-EDITED'
 set-true = <'SET'> ref+ <'TO' 'TRUE'>
 set-to = <'SET'> ref+ <'TO'> operand
 set-switch = <'SET'> switch-setting+
@@ -318,6 +323,11 @@ test-when = <'WITH'? 'TEST'> ('BEFORE' | 'AFTER')
 goto = <'GO' 'TO'?> proc-name
 goto-depending = <'GO' 'TO'?> proc-name+ <'DEPENDING' 'ON'?> ref
 stop-run = <'STOP' 'RUN'>
+(* Obsolete: STOP "text" shows the text and goes on; ALTER changes where a paragraph's GO TO goes. *)
+stop-literal = <'STOP'> (string-lit | number-lit | figurative)
+alter = <'ALTER'> alter-to+
+alter-to = proc-name <'TO' ('PROCEED' 'TO')?> proc-name
+goto-altered = <'GO' 'TO'> &'.'
 goback = <'GOBACK'>
 exit-program = <'EXIT' 'PROGRAM'>
 exit-perform = <'EXIT' 'PERFORM'>

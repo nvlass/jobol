@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [jobol.ast :as ast]
             [jobol.codegen :as codegen]
+            [jobol.options :as options]
             [jobol.parser :as parser])
   (:import (jobol.rt ProgramLoader Rt)))
 
@@ -29,11 +30,12 @@
 (defn compile-source
   "COBOL source text -> {:class-name .. :bytes .. :warnings .. :programs [{:class-name .. :bytes ..} ..]}
   for the first program; :programs holds every program in the source, the first one included.
-  opts: :file (source path), :copy-paths."
+  opts: :file (source path), :copy-paths, :options (compiler switches, see jobol.options)."
   ([src] (compile-source src {}))
   ([src opts]
-   (let [ast (source->ast src opts)
-         gen #(codegen/generate % {:source-file (some-> (:file opts) io/file .getName)})]
+   (let [options (options/resolve-options (:options opts))
+         ast (source->ast src opts)
+         gen #(codegen/generate % {:source-file (some-> (:file opts) io/file .getName) :options options})]
      (with-warnings (:warnings ast)
        (fn []
          (let [asts (cons (dissoc ast :subprograms) (:subprograms ast))

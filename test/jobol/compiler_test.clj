@@ -191,6 +191,19 @@
                                     "    CLOSE F WITH LOCK MOVE FS TO S"
                                     "    OPEN INPUT F"
                                     "    DISPLAY S2 \"|\" S \"|\" FS."))))))
+  (testing "a record may be qualified by its file name"
+    (let [path (temp-path ".dat")]
+      (is (= "XY   \n"
+             (run-src (file-program path "" []
+                                    "    OPEN OUTPUT F MOVE \"XY\" TO R OF F WRITE R IN F CLOSE F"
+                                    "    OPEN INPUT F READ F DISPLAY R IN F CLOSE F."))))))
+  (testing "the obsolete VALUE OF clause is accepted and ignored"
+    (let [path (temp-path ".dat")]
+      (is (= "AB   \n"
+             (run-src (str/replace (file-program path "" ["01 V PIC X(4)."]
+                                                 "    OPEN OUTPUT F WRITE R FROM \"AB\" CLOSE F"
+                                                 "    OPEN INPUT F READ F DISPLAY R CLOSE F.")
+                                   "FD F." "FD F LABEL RECORDS STANDARD VALUE OF FILE-ID IS \"X.DAT\" VOL IS V DATA RECORD IS R."))))))
   (testing "LINAGE with FOOTING, TOP and BOTTOM: LINAGE-COUNTER, END-OF-PAGE and the page's blank lines"
     (let [path (temp-path ".txt")]
       (is (= "2-\n3-\n4E\n5E\n1E\n2-\n"
@@ -548,6 +561,11 @@
                    "    STOP RUN."]))
 
 (deftest repl-interop
+  (testing ":options sets compiler switches"
+    (let [src (str/join "\n" [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T." "DATA DIVISION."
+                              "WORKING-STORAGE SECTION." "01 N PIC 9(5)." "01 B REDEFINES N PIC X(5)."
+                              "PROCEDURE DIVISION." "    ACCEPT N DISPLAY B."])]
+      (is (= "42   \n" (with-in-str "42\n" (with-out-str (cob/cobol-source src {:options {:accept :characters}})))))))
   (let [p (cob/load-source interop-src)]
     (testing "DISPLAY and ACCEPT follow *out* and *in*"
       (is (= "ada      +00105.00\n"
@@ -882,6 +900,47 @@
                                     "    END-PERFORM."]))))))
 
 (deftest copies-validation-and-input
+  (testing "ACCEPT FROM DATE, DAY, DAY-OF-WEEK, TIME and from a mnemonic device name"
+    (let [src (str/join "\n" [">>SOURCE FORMAT FREE" "IDENTIFICATION DIVISION." "PROGRAM-ID. T." "ENVIRONMENT DIVISION."
+                              "CONFIGURATION SECTION." "SPECIAL-NAMES. SYSIN IS KBD." "DATA DIVISION." "WORKING-STORAGE SECTION."
+                              "01 D6 PIC 9(6). 01 D8 PIC X(8). 01 DY PIC 9(5). 01 DY7 PIC 9(7). 01 W PIC 9. 01 T PIC 9(8). 01 L PIC X(5)."
+                              "PROCEDURE DIVISION."
+                              "    ACCEPT D6 FROM DATE ACCEPT D8 FROM DATE YYYYMMDD ACCEPT DY FROM DAY ACCEPT DY7 FROM DAY YYYYDDD"
+                              "    ACCEPT W FROM DAY-OF-WEEK ACCEPT T FROM TIME ACCEPT L FROM KBD"
+                              "    DISPLAY D6 \" \" D8 \" \" DY \" \" DY7 \" \" W \" \" T \" [\" L \"]\" STOP RUN."])
+          today (java.time.LocalDate/now)
+          [_ d6 d8 dy dy7 w t l] (re-matches #"(\d{6}) (\d{8}) (\d{5}) (\d{7}) (\d) (\d{8}) \[(.*)\]\n"
+                                             (run-capturing (c/compile-source src) "hello\n"))]
+      (is (= (.format today java.time.format.DateTimeFormatter/BASIC_ISO_DATE) d8))
+      (is (= (subs d8 2) d6))
+      (is (= (format "%04d%03d" (.getYear today) (.getDayOfYear today)) dy7))
+      (is (= (subs dy7 2) dy))
+      (is (= (str (.getValue (.getDayOfWeek today))) w))
+      (is (<= 0 (parse-long (subs t 0 2)) 23))
+      (is (= "hello" l))))
+  (testing "an item longer than an 80-column input record takes the full records that follow"
+    (let [card #(format "%-80s" %)]
+      (is (= "[A B CC] [D]\n[E] [F]\n"
+             (run-capturing (c/compile-source (free-program ["01 L PIC X(170)." "01 S PIC X(5)." "01 T PIC X(90)."]
+                                                            "    ACCEPT L ACCEPT S"
+                                                            "    DISPLAY \"[\" L(1:1) L(80:2) L(160:2) L(161:1) \"] [\" S(1:1) \"]\""
+                                                            "    ACCEPT T ACCEPT S DISPLAY \"[\" T(1:1) \"] [\" S(1:1) \"]\"."))
+                            (str (card "A") "\n" (card "B") "\n" (card "C") "\n" "D\n" "E\n" "F\n"))))))
+  (testing "ACCEPT into a numeric item: the accept switch"
+    (let [src (free-program ["01 N9 PIC 9(9)." "01 N5 PIC 9(5)." "01 N5-BYTES REDEFINES N5 PIC X(5)." "01 X5 PIC X(5)."]
+                            "    ACCEPT N9 ACCEPT N5 ACCEPT X5 DISPLAY N9 \"|\" N5-BYTES \"|\" X5 \"|\".")
+          input "0123456789\n42\n42\n"]
+      (is (= "012345678|00042|42   |\n" (run-capturing (c/compile-source src) input))
+          "truncate-move (GnuCOBOL), the default: cut to the item's size, then moved as a number")
+      (is (= "012345678|42   |42   |\n" (run-capturing (c/compile-source src {:options {:accept :characters}}) input))
+          "characters (IBM): stored as they are")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Switch accept cannot be sideways \(one of: characters, truncate-move\)"
+                            (c/compile-source src {:options {:accept :sideways}})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown compiler switch nosuch"
+                            (c/compile-source src {:options {:nosuch :x}})))))
+  (testing "ACCEPT FROM a name that is not a mnemonic is an error"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"not a mnemonic name"
+                          (c/compile-source (free-program ["01 X PIC X."] "    ACCEPT X FROM NOWHERE.")))))
   (testing "program-factory copies have separate storage, and separate subprograms"
     (let [dir (doto (io/file (System/getProperty "java.io.tmpdir") (str "jobol-pool-" (System/nanoTime))) .mkdirs)
           main (io/file dir "main.cbl")]
@@ -1030,6 +1089,17 @@
     (is (= "05\n" (run-src (free-program ["01 A PIC 99 VALUE 95."] "    ADD 10 TO A DISPLAY A."))))))
 
 (deftest data-clauses
+  (testing "INITIALIZE: alphanumeric-edited items get their insertions, FILLER is kept, REPLACING changes only the categories named"
+    (is (= "[     /  ][000000][  $0.00][          ][Z]\n[     /  ][001234][  $0.00][AAAAAA    ][QQ][ZZ][-]\n"
+           (run-src (free-program ["01 G." "  03 E PIC XXBXX/XX." "  03 N PIC 9(6)." "  03 NE PIC $(3)9.99." "  03 A PIC A(10)."
+                                   "  03 T OCCURS 2. 05 X PIC XX." "  03 FILLER PIC X."
+                                   "01 R REDEFINES G PIC X(36)." "01 V PIC 9(4) VALUE 1234."]
+                                  "    MOVE ALL \"Z\" TO G INITIALIZE G"
+                                  "    DISPLAY \"[\" E \"][\" N \"][\" NE \"][\" A \"][\" R(36:1) \"]\" MOVE \"-\" TO R(36:1)"
+                                  "    MOVE \"QQ\" TO X(1) MOVE \"ZZ\" TO X(2) MOVE ALL \"*\" TO A"
+                                  "    INITIALIZE G REPLACING NUMERIC DATA BY V ALPHABETIC BY \"AAAAAA\""
+                                  "    INITIALIZE X(2) REPLACING ALPHANUMERIC BY \"ZZ\""
+                                  "    DISPLAY \"[\" E \"][\" N \"][\" NE \"][\" A \"][\" X(1) \"][\" X(2) \"][\" R(36:1) \"]\".")))))
   (testing "an alphanumeric VALUE on a numeric DISPLAY item is stored as characters; not on a binary one"
     (is (= "007 8\n"
            (run-src (free-program ["77 D PIC 999 VALUE \"007\"."]
@@ -1111,6 +1181,29 @@
                              "    STOP RUN."
                              "5. DISPLAY \"5\"."
                              "01. DISPLAY \"01\"."))))
+  (testing "ALTER changes where a paragraph's GO TO goes; STOP literal shows the literal"
+    (let [src (free-program ["01 K PIC 9."]
+                            "M. PERFORM SW THRU SW-X ALTER G TO PROCEED TO B PERFORM SW THRU SW-X"
+                            "   ALTER G TO A, H TO H3 PERFORM SW THRU SW-X PERFORM H2 THRU H2-X"
+                            "   STOP \"PAUSE\" STOP RUN."
+                            "SW. GO TO G."
+                            "G. GO TO A."
+                            "A. DISPLAY \"A\" GO TO SW-X."
+                            "B. DISPLAY \"B\"."
+                            "SW-X. EXIT."
+                            "H2. GO TO H."
+                            "H. GO TO."
+                            "H3. DISPLAY \"H3\"."
+                            "H2-X. EXIT.")
+          p (c/compile-source src)]
+      (is (= "A\nB\nA\nH3\nPAUSE\n" (run-capturing p "")))
+      (is (= "A\nB\nA\nH3\nPAUSE\n" (run-capturing p "")) "a new run starts with nothing ALTERed")))
+  (testing "a GO TO with no procedure name that was never ALTERed is an error"
+    (is (re-find #"not ALTERed"
+                 (try (run-src (free-program [] "M. GO TO H." "H. GO TO." "N. ALTER H TO N."))
+                      (catch java.lang.reflect.InvocationTargetException e (.getMessage (.getCause e))))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs an ALTER"
+                          (c/compile-source (free-program [] "M. GO TO.")))))
   (testing "a paragraph name may be qualified by its section"
     (is (= "s2 s1 s2\n"
            (run-src (program ["01 K PIC 9 VALUE 0."]

@@ -1,7 +1,8 @@
 (ns jobol.codegen
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
-            [jobol.data :as data])
+            [jobol.data :as data]
+            [jobol.options :as options])
   (:import [org.objectweb.asm ClassWriter MethodVisitor Label Opcodes Type]
            [java.nio.charset StandardCharsets]))
 
@@ -269,6 +270,10 @@
     (emit x)
     (insn ctx Opcodes/AASTORE)))
 
+(def ^:dynamic *options*
+  "The compiler switches in effect (see jobol.options)."
+  nil)
+
 (def ^:dynamic *compiled-at*
   "FUNCTION WHEN-COMPILED: the time generate started, in the format of FUNCTION CURRENT-DATE."
   nil)
@@ -363,6 +368,41 @@
     (do (rt ctx "strToNum" (str "(" STR ")" BD))
         (store-num ctx n k false))
     (store-alnum ctx n)))
+
+(defn- gen-store-accepted
+  "Stack: mem off len String. A numeric DISPLAY receiver follows the :accept switch (see jobol.options)."
+  [ctx n k]
+  (if (and (= :numeric k) (zero? (:format n 0)))
+    (if (= :characters (:accept *options*))
+      (rt ctx "setStr" (str "([BII" STR ")V"))
+      (do (push-int ctx (:size n))
+          (rt ctx "left" (str "(" STR "I)" STR))
+          (store-str ctx n k)))
+    (store-str ctx n k)))
+
+(def ^:private zero-fig {:t :fig :v :zero})
+(def ^:private space-fig {:t :fig :v :space})
+
+(defn- gen-initialize-replacing
+  "INITIALIZE ... REPLACING: only the elementary items of the categories named are changed, each by a MOVE."
+  [ctx r replacing]
+  (let [n (emit-loc ctx r)
+        mem (new-local ctx :obj)
+        off (new-local ctx :int)]
+    (insn ctx Opcodes/POP)
+    (var-insn ctx Opcodes/ISTORE off)
+    (var-insn ctx Opcodes/ASTORE mem)
+    (doseq [[rel t] (data/initialize-targets (:data ctx) (:id n))
+            :let [v (replacing (data/category t))]
+            :when v]
+      (var-insn ctx Opcodes/ALOAD mem)
+      (var-insn ctx Opcodes/ILOAD off)
+      (push-int ctx rel)
+      (insn ctx Opcodes/IADD)
+      (push-int ctx (data/num-len t))
+      (if (#{:numeric :edited} (:kind t))
+        (do (emit-num ctx v) (store-num ctx t (:kind t) false))
+        (do (emit-str ctx v :move) (store-alnum ctx t))))))
 
 (defn- gen-move [ctx src dst]
   (let [sk (kind ctx src)
@@ -562,6 +602,27 @@
 (defn- gen-return-to-driver [ctx code]
   (push-int ctx code)
   (insn ctx Opcodes/IRETURN))
+
+(defn- gen-goto
+  "In a paragraph an ALTER names, field A$id holds the target ALTER set (plus one), or 0 for the written one."
+  [ctx proc]
+  (let [para (:para-first ctx)]
+    (if-not (contains? (:alterable ctx) para)
+      (gen-return-to-driver ctx (:first (find-proc ctx (or proc (fail ctx "GO TO without a procedure name needs an ALTER")))))
+      (let [altered (Label.)]
+        (.visitFieldInsn (mv ctx) Opcodes/GETSTATIC (:cls ctx) (str "A$" para) "I")
+        (insn ctx Opcodes/DUP)
+        (jump ctx Opcodes/IFNE altered)
+        (insn ctx Opcodes/POP)
+        (if proc
+          (gen-return-to-driver ctx (:first (find-proc ctx proc)))
+          (do (ldc ctx "COBOL: GO TO in an ALTERable paragraph that was not ALTERed")
+              (rt ctx "fail" (str "(" STR ")V"))
+              (gen-return-to-driver ctx GOBACK)))
+        (mark ctx altered)
+        (insn ctx Opcodes/ICONST_1)
+        (insn ctx Opcodes/ISUB)
+        (insn ctx Opcodes/IRETURN)))))
 
 ;; ---------------------------------------------------------------- GO TO DEPENDING, CORRESPONDING
 
@@ -1587,15 +1648,30 @@
     :display (gen-display ctx s)
     :display-at (gen-display-at ctx s)
     :accept-at (gen-accept-at ctx s)
-    :accept (let [n (emit-loc ctx (:dst s))]
-              (rt ctx "accept" (str "()" STR))
-              (store-str ctx n (field-kind n (:dst s))))
+    :accept (let [dev (:device s)
+                  _ (when (and dev (not (get-in ctx [:data :special :mnemonics dev])) (not (#{"SYSIN" "CONSOLE"} dev)))
+                      (fail ctx (str "ACCEPT FROM " dev ": not a mnemonic name of SPECIAL-NAMES")))
+                  n (emit-loc ctx (:dst s))]
+              (push-int ctx (:size n))
+              (rt ctx "accept" (str "(I)" STR))
+              (gen-store-accepted ctx n (field-kind n (:dst s))))
+    :accept-date (let [n (emit-loc ctx (:dst s))]
+                   (when (#{"DATE YYYYDDD" "DAY YYYYMMDD" "DAY-OF-WEEK YYYYMMDD" "DAY-OF-WEEK YYYYDDD" "TIME YYYYMMDD" "TIME YYYYDDD"} (:what s))
+                     (fail ctx (str "ACCEPT FROM " (:what s) " is not a valid form")))
+                   (ldc ctx (:what s))
+                   (rt ctx "acceptFrom" (str "(" STR ")" STR))
+                   (store-str ctx n (field-kind n (:dst s))))
     :move (doseq [d (:dsts s)] (gen-move ctx (:src s) d))
     :initialize (doseq [r (:refs s)]
                   (when (:refmod r) (fail ctx "INITIALIZE of a reference-modified item"))
-                  (let [n (emit-loc ctx r)]
-                    (ldc-long-string ctx (latin1 (data/initialize-template (:data ctx) (:id n))))
-                    (rt ctx "copyIn" (str "([BII" STR ")V"))))
+                  (if-let [replacing (or (:replacing s)
+                                         (when (data/initialize-skips? (:data ctx) (data/resolve-data (:data ctx) r))
+                                           {:numeric zero-fig :numeric-edited zero-fig :alphanumeric space-fig
+                                            :alphanumeric-edited space-fig :alphabetic space-fig}))]
+                    (gen-initialize-replacing ctx r replacing)
+                    (let [n (emit-loc ctx r)]
+                      (ldc-long-string ctx (latin1 (data/initialize-template (:data ctx) (:id n))))
+                      (rt ctx "copyIn" (str "([BII" STR ")V")))))
     :set-switch (doseq [{:keys [names on]} (:settings s), nm names]
                   (ldc ctx (or (get-in ctx [:data :special :mnemonics nm])
                                (fail ctx (str nm " is not a switch of SPECIAL-NAMES"))))
@@ -1618,7 +1694,10 @@
     :search-all (gen-search-all ctx s)
     :perform (gen-loop ctx (:loop s) #(gen-call % (:proc s) (:thru s)))
     :perform-inline (gen-loop ctx (:loop s) #(gen-stmts % (:body s)))
-    :goto (gen-return-to-driver ctx (:first (find-proc ctx (:proc s))))
+    :goto (gen-goto ctx (:proc s))
+    :alter (doseq [{:keys [from to]} (:pairs s)]
+             (push-int ctx (inc (:first (find-proc ctx to))))
+             (.visitFieldInsn (mv ctx) Opcodes/PUTSTATIC (:cls ctx) (str "A$" (:first (find-proc ctx from))) "I"))
     :goto-depending (gen-goto-depending ctx s)
     :move-corr (doseq [d (:dsts s), [a b] (corresponding-pairs ctx (:src s) d false)] (gen-move ctx a b))
     :add-corr (gen-compute ctx (corresponding-assigns ctx s :add))
@@ -1722,7 +1801,7 @@
 
 (defn- gen-paragraph [^ClassWriter cw ctx p]
   (let [m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "P$" (:id p)) "()I" nil nil)
-        ctx (assoc ctx :mv m :locals (atom []) :section (:section p) :para-last (:last p))
+        ctx (assoc ctx :mv m :locals (atom []) :section (:section p) :para-first (:first p) :para-last (:last p))
         init (Label.) body (Label.)]
     (.visitCode m)
     (jump ctx Opcodes/GOTO init)
@@ -1803,7 +1882,20 @@
              :declaratives {:by-file (into {} (for [s decls, f (:files (:use s))] [f (:section s)]))
                             :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode]
                                                 [mode (:section s)]))}}
-        m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)]
+        alterable (into (sorted-set)
+                        (for [s (tree-seq coll? seq procedure) :when (and (map? s) (= :alter (:op s))), {:keys [from]} (:pairs s)]
+                          (:first (find-proc ctx from))))
+        ctx (assoc ctx :alterable alterable)
+        m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)
+        r (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "resetAlter" "()V" nil nil)]
+    (.visitCode r)
+    (doseq [id alterable]
+      (.visitEnd (.visitField cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) (str "A$" id) "I" nil nil))
+      (.visitInsn r Opcodes/ICONST_0)
+      (.visitFieldInsn r Opcodes/PUTSTATIC cls (str "A$" id) "I"))
+    (.visitInsn r Opcodes/RETURN)
+    (.visitMaxs r 0 0)
+    (.visitEnd r)
     (doseq [p procs] (gen-paragraph cw ctx p))
     (when (seq procs) (gen-driver cw cls procs))
     (.visitCode m)
@@ -1918,7 +2010,8 @@
   [ast opts]
   (let [ast (special-setup ast)]
     (binding [data/*high-low* (data/high-low (get-in ast [:special :collate]))
-              *compiled-at* (current-date-string)]
+              *compiled-at* (current-date-string)
+              *options* (or (:options opts) (options/defaults))]
       (generate* ast opts))))
 
 (defn- generate* [ast {:keys [source-file]}]
@@ -2018,6 +2111,7 @@
       (rt ctx "image" (str "(" STR ")[B"))
       (.visitFieldInsn m Opcodes/PUTSTATIC cls "WS" "[B")
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "unlink" "()V" false)
+      (.visitMethodInsn m Opcodes/INVOKESTATIC cls "resetAlter" "()V" false)
       (insn ctx Opcodes/RETURN)
       (.visitMaxs m 0 0)
       (.visitEnd m))

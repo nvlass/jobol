@@ -211,6 +211,10 @@
                :newline (not (some #{:no-advancing} xs))})
    :no-advancing (constantly :no-advancing)
    :accept (fn [r] {:op :accept :dst r})
+   :accept-from (fn [r src & [fmt]]
+                  (if (#{"DATE" "DAY" "DAY-OF-WEEK" "TIME"} src)
+                    {:op :accept-date :dst r :what (cond-> src fmt (str " " fmt))}
+                    {:op :accept :dst r :device src}))
    :display-screen (fn [& items] {:op :display-at :items (vec items)})
    :screen-item (fn [& xs] {:items (vec (filter :t xs)) :spec (apply merge-with into {} (remove :t xs))})
    :accept-screen (fn [r & phrases] {:op :accept-at :dst r :spec (apply merge-with into {} phrases)})
@@ -227,7 +231,10 @@
    :prompt (fn ([] {:attrs #{"PROMPT"}}) ([c] {:attrs #{"PROMPT"} :prompt (:v c)}))
    :move (fn [src & dsts] {:op :move :src src :dsts (vec dsts)})
    :move-corr (fn [src & dsts] {:op :move-corr :src src :dsts (vec dsts)})
-   :initialize (fn [& refs] {:op :initialize :refs (vec refs)})
+   :initialize (fn [& xs] (cond-> {:op :initialize :refs (vec (remove :category xs))}
+                            (some :category xs) (assoc :replacing (into {} (map (juxt :category :value)) (filter :category xs)))))
+   :init-replacing (fn [c v] {:category c :value v})
+   :init-category (fn [c] (keyword (str/lower-case c)))
    :set-true (fn [& refs] {:op :set-true :refs (vec refs)})
    :set-switch (fn [& settings] {:op :set-switch :settings (vec settings)})
    :switch-setting (fn [& xs] {:names (vec (butlast xs)) :on (= "ON" (last xs))})
@@ -342,6 +349,10 @@
    :goto (fn [p] {:op :goto :proc p})
    :goto-depending (fn [& xs] {:op :goto-depending :procs (vec (butlast xs)) :on (last xs)})
    :stop-run (constantly {:op :stop})
+   :stop-literal (fn [x] {:op :display :items [x] :newline true})
+   :alter (fn [& pairs] {:op :alter :pairs (vec pairs)})
+   :alter-to (fn [from to] {:from from :to to})
+   :goto-altered (constantly {:op :goto})
    :goback (constantly {:op :goback})
    :exit-program (constantly {:op :goback})
    :call (fn [target & xs] (apply merge {:op :call :target target :args []} xs))
