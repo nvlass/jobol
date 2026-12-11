@@ -6,7 +6,10 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Locale;
+import java.util.Map;
 import javax.sql.DataSource;
 
 // EXEC SQL at run time, over JDBC. Each thread has its connection: one set with setConnection (the
@@ -19,9 +22,30 @@ public final class Sql {
 
     private static volatile DataSource dataSource;
 
+    private static final class Cursor {
+        final PreparedStatement ps;
+        final ResultSet rs;
+        final boolean hold;
+
+        Cursor(PreparedStatement ps, ResultSet rs, boolean hold) {
+            this.ps = ps;
+            this.rs = rs;
+            this.hold = hold;
+        }
+
+        void close() {
+            try {
+                ps.close();
+            } catch (SQLException ignored) {
+                // the connection may be gone already
+            }
+        }
+    }
+
     private static final class State {
         Connection conn;
         boolean own;
+        final Map<String, Cursor> cursors = new HashMap<>();
         int code;
         String state = "00000";
         String message = "";
@@ -100,32 +124,115 @@ public final class Sql {
                     s.set(100, "02000", "no row was found");
                     return null;
                 }
-                if (rs.getMetaData().getColumnCount() != out.length()) {
-                    s.set(-303, "07001", rs.getMetaData().getColumnCount() + " columns for " + out.length() + " host variables");
-                    return null;
-                }
-                Object[] row = new Object[out.length()];
-                for (int i = 0; i < row.length; i++) {
-                    char k = out.charAt(i);
-                    row[i] = Character.toLowerCase(k) == 'n' ? rs.getBigDecimal(i + 1) : rs.getString(i + 1);
-                    if (rs.wasNull()) {
-                        row[i] = null;
-                        if (Character.isLowerCase(k)) {
-                            s.set(-305, "22002", "column " + (i + 1) + " is NULL and its host variable has no indicator");
-                            return null;
-                        }
-                    }
-                }
-                if (rs.next()) {
+                Object[] row = row(s, rs, out);
+                if (row != null && rs.next()) {
                     s.set(-811, "21000", "SELECT INTO found more than one row");
                     return null;
                 }
-                s.rows = 1;
                 return row;
             }
         } catch (SQLException e) {
             fail(s, e);
             return null;
+        }
+    }
+
+    // The current row, read for host variables described as for exec; null (with the SQLCODE set) when
+    // the columns do not fit them.
+    private static Object[] row(State s, ResultSet rs, String out) throws SQLException {
+        if (rs.getMetaData().getColumnCount() != out.length()) {
+            s.set(-303, "07001", rs.getMetaData().getColumnCount() + " columns for " + out.length() + " host variables");
+            return null;
+        }
+        Object[] row = new Object[out.length()];
+        for (int i = 0; i < row.length; i++) {
+            char k = out.charAt(i);
+            row[i] = Character.toLowerCase(k) == 'n' ? rs.getBigDecimal(i + 1) : rs.getString(i + 1);
+            if (rs.wasNull()) {
+                row[i] = null;
+                if (Character.isLowerCase(k)) {
+                    s.set(-305, "22002", "column " + (i + 1) + " is NULL and its host variable has no indicator");
+                    return null;
+                }
+            }
+        }
+        s.rows = 1;
+        return row;
+    }
+
+    // Cursors, by a key unique to the program and cursor name. OPEN runs the query with the host
+    // variables' values at that moment; FETCH moves (0 NEXT, 1 PRIOR, 2 FIRST, 3 LAST, 4 CURRENT,
+    // 5 ABSOLUTE n, 6 RELATIVE n) and reads the row; COMMIT closes those not declared WITH HOLD.
+    public static void open(String key, String sql, Object[] in, boolean hold, boolean scroll) {
+        State s = STATE.get();
+        s.ok();
+        if (s.cursors.containsKey(key)) {
+            s.set(-502, "24502", "cursor " + cursorName(key) + " is already open");
+            return;
+        }
+        PreparedStatement ps = null;
+        try {
+            ps = connection(s).prepareStatement(sql,
+                    scroll ? ResultSet.TYPE_SCROLL_INSENSITIVE : ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY,
+                    hold ? ResultSet.HOLD_CURSORS_OVER_COMMIT : ResultSet.CLOSE_CURSORS_AT_COMMIT);
+            for (int i = 0; i < in.length; i++) ps.setObject(i + 1, in[i]);
+            s.cursors.put(key, new Cursor(ps, ps.executeQuery(), hold));
+        } catch (SQLException e) {
+            if (ps != null) new Cursor(ps, null, false).close();
+            fail(s, e);
+        }
+    }
+
+    public static Object[] fetch(String key, int orientation, int n, String out) {
+        State s = STATE.get();
+        s.ok();
+        Cursor c = s.cursors.get(key);
+        if (c == null) {
+            s.set(-501, "24501", "cursor " + cursorName(key) + " is not open");
+            return null;
+        }
+        try {
+            ResultSet rs = c.rs;
+            boolean on;
+            switch (orientation) {
+                case 1: on = rs.previous(); break;
+                case 2: on = rs.first(); break;
+                case 3: on = rs.last(); break;
+                case 4: on = rs.getRow() > 0; break;
+                case 5: on = rs.absolute(n); break;
+                case 6: on = rs.relative(n); break;
+                default: on = rs.next();
+            }
+            if (!on) {
+                s.set(100, "02000", "no more rows");
+                return null;
+            }
+            return row(s, rs, out);
+        } catch (SQLException e) {
+            fail(s, e);
+            return null;
+        }
+    }
+
+    public static void close(String key) {
+        State s = STATE.get();
+        s.ok();
+        Cursor c = s.cursors.remove(key);
+        if (c == null) s.set(-501, "24501", "cursor " + cursorName(key) + " is not open");
+        else c.close();
+    }
+
+    private static String cursorName(String key) {
+        return key.substring(key.indexOf('/') + 1);
+    }
+
+    private static void closeCursors(State s, boolean all) {
+        for (Iterator<Cursor> it = s.cursors.values().iterator(); it.hasNext(); ) {
+            Cursor c = it.next();
+            if (all || !c.hold) {
+                c.close();
+                it.remove();
+            }
         }
     }
 
@@ -146,16 +253,19 @@ public final class Sql {
     public static void endRun() {
         State s = STATE.get();
         if (s.own) end(true, true);
+        else closeCursors(s, true);
     }
 
     public static void abortRun() {
         State s = STATE.get();
         if (s.own) end(false, true);
+        else closeCursors(s, true);
     }
 
     private static void end(boolean commit, boolean close) {
         State s = STATE.get();
         s.ok();
+        closeCursors(s, close || !commit);
         if (s.conn == null) return;
         try {
             if (!s.conn.isClosed()) {

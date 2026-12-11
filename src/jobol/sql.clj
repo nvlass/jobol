@@ -55,20 +55,64 @@
        :goto (when-not (= "CONTINUE" action) target)}
       {:kind :unsupported :what (str "EXEC SQL " text)})))
 
+(def ^:private sql-name "[A-Z][A-Z0-9_-]*")
+
+(defn- declare-cursor [text]
+  (when-let [[_ nm attrs hold select]
+             (re-matches (re-pattern (str "(?s)DECLARE\\s+(" sql-name ")\\s+((?:(?:ASENSITIVE|INSENSITIVE|SENSITIVE|STATIC|"
+                                          "DYNAMIC|NO|SCROLL)\\s+)*)CURSOR((?:\\s+WITH(?:OUT)?\\s+(?:HOLD|RETURN"
+                                          "(?:\\s+TO\\s+(?:CALLER|CLIENT))?))*)\\s+FOR\\s+(.*)"))
+                         text)]
+    (if (re-find #"^(?:SELECT|WITH|VALUES)\b|^\(" select)
+      (let [{:keys [sql in out]} (markers select)]
+        (if (seq out)
+          {:kind :unsupported :what "EXEC SQL DECLARE CURSOR with INTO"}
+          {:kind :declare-cursor :name nm :sql sql :in in
+           :hold (boolean (re-find #"WITH\s+HOLD" hold))
+           :scroll (boolean (re-find #"(?<!NO\s)SCROLL" attrs))}))
+      {:kind :unsupported :what (str "EXEC SQL DECLARE " nm " CURSOR FOR a prepared statement")})))
+
+(defn- fetch [text]
+  (when-let [[_ orientation how-far nm into]
+             (re-matches (re-pattern (str "(?s)FETCH\\s+(?:(NEXT|PRIOR|FIRST|LAST|CURRENT|ABSOLUTE|RELATIVE)\\s+"
+                                          "(?:(:\\s*" sql-name "|[+-]?[0-9]+)\\s+)?)?(?:FROM\\s+)?(" sql-name ")\\s+(INTO\\s+.*)"))
+                         text)]
+    (let [{:keys [sql out]} (markers into)
+          step (when how-far
+                 (if (str/starts-with? how-far ":")
+                   (:ref (host (str/trim (subs how-far 1)) nil))
+                   {:t :num :v how-far}))]
+      (cond
+        (or (not (str/blank? sql)) (empty? out)) nil
+        (and (#{"ABSOLUTE" "RELATIVE"} orientation) (not step)) nil
+        (and step (not (#{"ABSOLUTE" "RELATIVE"} orientation))) nil
+        :else {:kind :fetch :name nm :orientation (keyword (str/lower-case (or orientation "NEXT")))
+               :step step :out out}))))
+
 (defn analyze
   "{:kind .. } for the text between EXEC SQL and END-EXEC: :whenever, :declare-section, :commit,
-  :rollback, :unsupported (with :what), or :exec (with :sql, :in and :out)."
+  :rollback, :declare-cursor, :open, :fetch, :close, :unsupported (with :what), or :exec (with :sql,
+  :in and :out)."
   [text]
   (let [text (str/trim text)
         words (str/split text #"\s+" 3)
-        first-word (first words)]
+        first-word (first words)
+        bad {:kind :unsupported :what (str "EXEC SQL " text)}]
     (cond
       (= "WHENEVER" first-word) (whenever text)
       (re-find #"^(?:BEGIN|END)\s+DECLARE\s+SECTION$" text) {:kind :declare-section}
       (re-find #"^DECLARE\s+\S+\s+TABLE\b" text) {:kind :declare-section}
       (re-find #"^COMMIT(?:\s+WORK)?$" text) {:kind :commit}
       (re-find #"^ROLLBACK(?:\s+WORK)?$" text) {:kind :rollback}
-      (#{"DECLARE" "OPEN" "FETCH" "CLOSE" "CONNECT" "PREPARE" "EXECUTE" "DESCRIBE" "INCLUDE" "ALLOCATE"
-         "ASSOCIATE" "FREE"} first-word)
+      (re-find #"^DECLARE\s+\S+\s+(?:[A-Z]+\s+)*CURSOR\b" text) (or (declare-cursor text) bad)
+      (= "OPEN" first-word) (if-let [[_ nm] (re-matches (re-pattern (str "OPEN\\s+(" sql-name ")")) text)]
+                              {:kind :open :name nm}
+                              {:kind :unsupported :what "EXEC SQL OPEN … USING"})
+      (= "FETCH" first-word) (or (fetch text) bad)
+      (= "CLOSE" first-word) (if-let [[_ nm] (re-matches (re-pattern (str "CLOSE\\s+(" sql-name ")")) text)]
+                               {:kind :close :name nm}
+                               bad)
+      (re-find #"WHERE\s+CURRENT\s+OF\b" text) {:kind :unsupported :what "EXEC SQL … WHERE CURRENT OF"}
+      (#{"DECLARE" "CONNECT" "PREPARE" "EXECUTE" "DESCRIBE" "INCLUDE" "ALLOCATE" "ASSOCIATE" "FREE"} first-word)
       {:kind :unsupported :what (str "EXEC SQL " first-word)}
       :else (assoc (markers text) :kind :exec))))
