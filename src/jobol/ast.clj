@@ -1,6 +1,8 @@
 (ns jobol.ast
   (:require [clojure.string :as str]
-            [instaparse.core :as insta]))
+            [clojure.walk :as walk]
+            [instaparse.core :as insta]
+            [jobol.sql :as sql]))
 
 (defn- fold-binary [x more ops]
   (reduce (fn [l [op r]] {:t :bin :op (ops op) :l l :r r}) x (partition 2 more)))
@@ -183,8 +185,11 @@
    :linage-footing (fn [n] {:footing n})
    :linage-top (fn [n] {:top n})
    :linage-bottom (fn [n] {:bottom n})
-   :storage-section (fn [& entries] entries)
-   :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) entries))
+   :storage-section (fn [& entries] (remove :sql-entry entries))
+   :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) (remove :sql-entry entries)))
+   :sql-entry (fn [x] {:sql-entry x})
+   :exec-sql (fn [text] (assoc (sql/analyze text) :op :sql))
+   :sql-text identity
    :data-entry (fn [level & xs]
                  (let [[nm clauses] (if (string? (first xs)) [(first xs) (rest xs)] [nil xs])]
                    (apply merge {:level level :name nm} clauses)))
@@ -487,6 +492,23 @@
         i (java.util.Arrays/binarySearch starts (long idx))]
     (if (neg? i) (- (- i) 1) (inc i))))
 
+(defn- apply-whenever
+  "Each EXEC SQL statement gets :whenever {condition paragraph}, from the WHENEVER statements before
+  it in the source text, whatever the order they run in."
+  [tree]
+  (let [whenevers (->> (tree-seq coll? seq tree)
+                       (filter #(and (map? %) (= :sql (:op %)) (= :whenever (:kind %))))
+                       (sort-by :pos))]
+    (if (empty? whenevers)
+      tree
+      (walk/postwalk (fn [x]
+                       (if (and (map? x) (= :sql (:op x)) (#{:exec :commit :rollback} (:kind x)))
+                         (assoc x :whenever (into {} (comp (take-while #(< (:pos %) (:pos x)))
+                                                           (map (juxt :cond :goto)))
+                                                  whenevers))
+                         x))
+                     tree))))
+
 (defn build
   "Transforms an instaparse tree into the jobol AST. Statements carry :line (in the main source, for
   the class file's line table) and :origin {:file :line} (where the text really came from)."
@@ -499,7 +521,8 @@
                       v (apply f (map walk kids))]
                   (if (and (map? v) (:op v))
                     (let [o (get origins (dec (line-of starts text (first (insta/span node)))))]
-                      (assoc v :line (:main-line o) :origin (select-keys o [:file :line])))
+                      (cond-> (assoc v :line (:main-line o) :origin (select-keys o [:file :line]))
+                        (= :sql (:op v)) (assoc :pos (first (insta/span node)))))
                     v))
                 node))]
-      (walk tree))))
+      (apply-whenever (walk tree)))))

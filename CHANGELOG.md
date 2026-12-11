@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Embedded SQL:** `EXEC SQL … END-EXEC` over JDBC, for any database with a driver. `SELECT … INTO`, `INSERT`, `UPDATE`, `DELETE` and other statements; host variables, host structures, `VARCHAR` groups and indicator variables; `INCLUDE SQLCA` (DB2's layout) and `INCLUDE member`; `SQLCODE` with DB2's codes for the common conditions, `SQLSTATE`, `SQLERRD(3)`; `WHENEVER`; `COMMIT` and `ROLLBACK`, with a commit when a run ends and a rollback when it fails. The database comes from `--sql-url`, `JOBOL_SQL_URL`, or a `Connection` or `DataSource` given through `jobol.rt.Sql`. See [docs/language.md](https://github.com/nvlass/jobol/blob/main/docs/language.md#embedded-sql) and [docs/interop.md](https://github.com/nvlass/jobol/blob/main/docs/interop.md#databases-exec-sql).
+- **Drivers and other jars:** `JOBOL_CLASSPATH` adds jars to the launcher's classpath, and `compile --jar … --with lib.jar` bundles a jar's classes into the program's jar.
+- **Build:** the release workflow uses the current major versions of its GitHub Actions.
+
 ## 0.1.0
 
 The first release. Since 0.1.0-rc1, jobol has been measured against the NIST COBOL-85 suite and grown to pass it; the changes below are the ones a program would notice.

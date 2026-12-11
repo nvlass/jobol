@@ -9,7 +9,8 @@
   :nist {:extra-paths ["nist"] :jvm-opts ["-Xmx3g"] :main-opts ["-m" "jobol.nist"]}
   :parse-bench {:extra-paths ["nist"] :jvm-opts ["-Xmx5g"] :main-opts ["-m" "jobol.parse-bench"]}
   :test {:extra-paths ["test"]
-         :extra-deps {io.github.cognitect-labs/test-runner
+         :extra-deps {com.h2database/h2 {:mvn/version "2.5.252"}
+                      io.github.cognitect-labs/test-runner
                       {:git/url "https://github.com/cognitect-labs/test-runner"
                        :sha "dfb30dd6605cb6c0efc275e1df1736f6e90d4d73"}}
          :main-opts ["-m" "cognitect.test-runner"]}}}

@@ -45,11 +45,11 @@
 
 (def ^:private unsupported
   "Words that start something jobol does not support yet; a parse that fails at one of them says so."
-  #{"ENTRY" "GENERATE" "INITIATE" "TERMINATE" "EXEC" "RECURSIVE" "SCREEN"})
+  #{"ENTRY" "GENERATE" "INITIATE" "TERMINATE" "CICS" "DLI" "RECURSIVE" "SCREEN"})
 
 (def ^:private statement-verbs
   #{"ACCEPT" "ADD" "CALL" "CANCEL" "CLOSE" "COMPUTE" "CONTINUE" "DELETE" "DISPLAY" "DIVIDE" "EVALUATE"
-    "EXIT" "GO" "GOBACK" "IF" "INITIALIZE" "INSPECT" "MERGE" "MOVE" "MULTIPLY" "NEXT" "OPEN" "PERFORM"
+    "EXEC" "EXIT" "GO" "GOBACK" "IF" "INITIALIZE" "INSPECT" "MERGE" "MOVE" "MULTIPLY" "NEXT" "OPEN" "PERFORM"
     "READ" "RELEASE" "RETURN" "REWRITE" "SEARCH" "SET" "SORT" "START" "STOP" "STRING" "SUBTRACT"
     "UNSTRING" "WRITE"})
 
@@ -96,9 +96,11 @@
 
 (defn- units
   "[start end] of each period-terminated piece of text: a period followed by whitespace (or the end)
-  outside literals ends one, as it ends a data entry or a sentence. Literals end at the line's end."
+  outside literals and EXEC SQL blocks ends one, as it ends a data entry or a sentence. Literals end
+  at the line's end."
   [^String text]
-  (let [n (count text)]
+  (let [n (count text)
+        sql-block (re-matcher #"\GEXEC\s+SQL(?![A-Z0-9-])(?s:.*?)END-EXEC(?![A-Z0-9-])" text)]
     (loop [i 0, start 0, quote nil, acc (transient [])]
       (if (>= i n)
         (persistent! (cond-> acc (not (str/blank? (subs text start n))) (conj! [start n])))
@@ -107,6 +109,9 @@
             (= c \newline) (recur (inc i) start nil acc)
             quote (recur (inc i) start (when-not (= c quote) quote) acc)
             (or (= c \") (= c \')) (recur (inc i) start c acc)
+            (and (= c \E) (or (zero? i) (not (re-matches #"[A-Z0-9-]" (str (.charAt text (dec i))))))
+                 (.find sql-block i))
+            (recur (.end sql-block) start nil acc)
             (and (= c \.) (or (= (inc i) n) (Character/isWhitespace (.charAt text (inc i)))))
             (recur (inc i) (inc i) nil (conj! acc [start (inc i)]))
             :else (recur (inc i) start nil acc)))))))
@@ -127,7 +132,7 @@
                             (starts? #"^PROCEDURE\s+DIVISION(?![A-Z0-9-])") [:frame :proc]
                             (and (= state :proc) (starts? #"^DECLARATIVES(?![A-Z0-9-])")) [:frame :decl]
                             (and (= state :decl) (starts? #"^END\s+DECLARATIVES(?![A-Z0-9-])")) [:frame :proc]
-                            (and (= state :data) (starts? #"^[0-9]{1,2}(?![0-9A-Z-])")) [:entry :data]
+                            (and (= state :data) (starts? #"^(?:[0-9]{1,2}(?![0-9A-Z-])|EXEC\s+SQL(?![A-Z0-9-]))")) [:entry :data]
                             (= state :proc) [:proc :proc]
                             :else [:frame state])]
         (recur more state' (conj acc [kind s e]))))))

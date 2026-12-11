@@ -126,6 +126,20 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - Attributes: `BLANK SCREEN`, `BLANK LINE`, `ERASE [EOL | EOS]`, `HIGHLIGHT`, `LOWLIGHT`, `REVERSE-VIDEO`, `BLINK`, `UNDERLINE`, `BELL`, `FOREGROUND-COLOR n`, `BACKGROUND-COLOR n` (0–7, COBOL numbering); for input `UPDATE` (show and keep the current value), `SECURE` (echo `*`), `PROMPT [char]`, `AUTO` (move on when the field is full).
 - Where the screen goes (a terminal, plain lines, a virtual screen) is chosen at run time: see [interop.md](interop.md#consoles-and-screens).
 
+## Embedded SQL
+
+`EXEC SQL … END-EXEC` runs SQL over JDBC, against any database with a JDBC driver. How a program finds its database, and how to put the driver on the classpath, is in [interop.md](interop.md#databases-exec-sql).
+
+- **Statements:** any statement that changes data or the schema (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE …`), and `SELECT … INTO :a, :b …`, which must find exactly one row. The SQL text goes to the database as written, with `?` for each host variable, so it is the database's dialect.
+- **Host variables:** `:NAME`, also qualified (`:GROUP.NAME` is `NAME OF GROUP`). A group is a host structure that stands for its elementary items in order (`INSERT … VALUES (:CUST-REC)`, `SELECT … INTO :CUST-REC`), except a group of two level-49 items (a binary length and the text), which is a `VARCHAR`. Numeric items are sent and read as decimals, everything else as text with its trailing spaces. Values read go into the host variables by `MOVE` rules.
+- **Indicators:** `:VAR:IND` or `:VAR INDICATOR :IND`. Reading a NULL sets the indicator to -1 and leaves the variable as it was; otherwise it is set to 0. On input, a negative indicator sends NULL.
+- **`EXEC SQL INCLUDE SQLCA END-EXEC`** defines DB2's `SQLCA`; `INCLUDE name` brings in a member like `COPY name`. After each statement jobol sets `SQLCODE`, `SQLSTATE`, `SQLERRML`/`SQLERRMC` (the message, cut to 70 characters), `SQLERRD(3)` (rows changed or found) and `SQLWARN0`, whichever of them the program has.
+- **`SQLCODE`:** 0, or 100 when `SELECT INTO` finds no row and when `UPDATE`, `DELETE`, `INSERT … SELECT` or `MERGE` changes none. A DB2 driver's own SQLCODE is kept. For other databases jobol gives DB2's codes for the conditions programs usually test: -803 (duplicate key), -811 (`SELECT INTO` found more than one row), -305 (NULL with no indicator), -530, -407, -404, -406, -911, -204, -206, -104, -900 (no connection); anything else is -1. `SQLSTATE` is always the driver's.
+- **`WHENEVER SQLERROR | SQLWARNING | NOT FOUND CONTINUE | GO TO paragraph`** applies to the statements after it in the source text, whatever order they run in, as DB2's precompiler does.
+- **`COMMIT [WORK]`, `ROLLBACK [WORK]`.** A run commits when it ends normally (`STOP RUN`, or the main program ending) and rolls back when it fails.
+- `BEGIN`/`END DECLARE SECTION` and `DECLARE … TABLE` are accepted with no effect.
+- **Not yet:** cursors (`DECLARE CURSOR`, `OPEN`, `FETCH`, `CLOSE`), `CONNECT`, dynamic SQL (`PREPARE`, `EXECUTE`, `SQLDA`), host variables in tables (`OCCURS`) and indicator arrays for host structures. jobol says so when a program uses them.
+
 ## Compiler switches
 
 Some behaviour differs between COBOL compilers. A switch chooses one; the default is listed first. Set them with `-f name=value` on the command line, or `:options {:name :value}` from Clojure (see [interop.md](interop.md)).
@@ -149,7 +163,8 @@ Candidates for further switches (not implemented):
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
 | `COMP-1`, `COMP-2` | Floating point |
-| `EXEC SQL`, `EXEC CICS` | Database and transaction-monitor code needs a different approach entirely |
+| `EXEC SQL` cursors, `CONNECT` and dynamic SQL | See [Embedded SQL](#embedded-sql) |
+| `EXEC CICS`, `EXEC DLI` | Transaction-monitor code needs a different approach entirely |
 | Report Writer (`RD`, `GENERATE`) | |
 | Pointers, `ADDRESS OF`, `SET ADDRESS` | |
 | EBCDIC | Data is Latin-1/ASCII; packed and binary numbers from a mainframe are read correctly, text is not |

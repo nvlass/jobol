@@ -15,7 +15,8 @@
 Commands:
   compile <files> [-d dir]  write a <PROGRAM-ID>.class per program into dir (default: .)
   compile <files> --jar f   write a runnable jar: the programs, the programs they CALL (found as
-                            NAME.cbl in the -L directories) and the runtime; run it with java -jar f
+                            NAME.cbl in the -L directories) and the runtime; run it with java -jar f.
+                            --with lib.jar (repeatable) adds a jar's classes, such as a JDBC driver
   run <file> [more files]   compile in memory and run the first program; the exit status is its
                             RETURN-CODE. CALLed programs come from the files given, or are
                             compiled on first CALL from NAME.cbl in the -L directories
@@ -28,7 +29,10 @@ Options:
   -I dir                    copybook directory (repeatable; COBCPY is also searched)
   -L dir                    where CALL looks for NAME.cbl (repeatable; default: the main file's directory)
   -f switch=value           a compiler switch (repeatable); see docs/language.md, Compiler switches:
-                            accept=truncate-move|characters")
+                            accept=truncate-move|characters
+  --sql-url url             the JDBC URL EXEC SQL connects to (run only; default: JOBOL_SQL_URL).
+  --sql-user u, --sql-password p    its user and password (default: JOBOL_SQL_USER, JOBOL_SQL_PASSWORD).
+                            The driver must be on the classpath: put its jar in JOBOL_CLASSPATH")
 
 (defn- version [] (str/trim (slurp (io/resource "jobol/version.txt"))))
 
@@ -52,6 +56,10 @@ Options:
       "-L" (recur more (update opts :call-paths conj v))
       "-d" (recur more (assoc opts :out-dir v))
       "--jar" (recur more (assoc opts :jar v))
+      "--with" (recur more (update opts :libs (fnil conj []) v))
+      "--sql-url" (recur more (assoc-in opts [:sql "url"] v))
+      "--sql-user" (recur more (assoc-in opts [:sql "user"] v))
+      "--sql-password" (recur more (assoc-in opts [:sql "password"] v))
       "-f" (recur more (update opts :options (fnil conj {}) (options/parse-switch v)))
       (if (str/starts-with? k "-")
         (throw (ex-info (str "Unknown option " k) {:type :usage}))
@@ -70,7 +78,7 @@ Options:
                 (let [dirs (if (seq (:call-paths opts)) (:call-paths opts) [(or (.getParent (io/file file)) ".")])
                       {:keys [programs missing]} (c/write-jar! (doall (compile-all file opts)) jar
                                                                {:copy-paths (:copy-paths opts) :options (:options opts)
-                                                                :call-paths dirs
+                                                                :call-paths dirs :libs (:libs opts)
                                                                 :on-warnings print-warnings})]
                   (println "wrote" jar (str "(" (str/join ", " programs) ")"))
                   (when (seq missing)
@@ -87,6 +95,7 @@ Options:
                        (:call-paths opts)
                        [(or (.getParent (io/file file)) ".")])
                 program-classes (set (map #(.getName ^Class %) (cons cls classes)))]
+            (doseq [[k v] (:sql opts)] (System/setProperty (str "jobol.sql." k) v))
             (Rt/setResolver (c/source-resolver dirs {:copy-paths (:copy-paths opts) :options (:options opts)
                                                     :on-warnings print-warnings}))
             (try

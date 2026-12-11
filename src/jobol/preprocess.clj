@@ -113,7 +113,30 @@
   (throw (ex-info msg {:type :preprocess-error :origin origin})))
 
 (def ^:private literal-re "\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
-(def ^:private copy-re (re-pattern (str "(?s)(" literal-re ")|(?<![A-Z0-9-])COPY(?![A-Z0-9-])")))
+(def ^:private copy-re
+  (re-pattern (str "(?s)(" literal-re ")"
+                   "|(?<![A-Z0-9-])EXEC\\s+SQL\\s+INCLUDE\\s+([A-Z0-9][A-Z0-9-]*|" literal-re ")\\s+END-EXEC(?![A-Z0-9-])(?:\\s*\\.(?=\\s|$))?"
+                   "|(?<![A-Z0-9-])COPY(?![A-Z0-9-])")))
+
+(def ^:private sqlca
+  "What EXEC SQL INCLUDE SQLCA brings in when there is no SQLCA copybook: DB2's layout."
+  (str/join "\n" (map #(str "       " %)
+                      ["01 SQLCA."
+                       "   05 SQLCAID  PIC X(8) VALUE \"SQLCA\"."
+                       "   05 SQLCABC  PIC S9(9) COMP-5 VALUE 136."
+                       "   05 SQLCODE  PIC S9(9) COMP-5."
+                       "   05 SQLERRM."
+                       "      49 SQLERRML PIC S9(4) COMP-5."
+                       "      49 SQLERRMC PIC X(70)."
+                       "   05 SQLERRP  PIC X(8)."
+                       "   05 SQLERRD  PIC S9(9) COMP-5 OCCURS 6 TIMES."
+                       "   05 SQLWARN."
+                       "      10 SQLWARN0 PIC X. 10 SQLWARN1 PIC X. 10 SQLWARN2 PIC X."
+                       "      10 SQLWARN3 PIC X. 10 SQLWARN4 PIC X. 10 SQLWARN5 PIC X."
+                       "      10 SQLWARN6 PIC X. 10 SQLWARN7 PIC X."
+                       "   05 SQLEXT."
+                       "      10 SQLWARN8 PIC X. 10 SQLWARN9 PIC X. 10 SQLWARNA PIC X."
+                       "      10 SQLSTATE PIC X(5)."])))
 (def ^:private token-re (re-pattern (str "(?s)\\G\\s*(==.*?==|" literal-re "|[+-]?[0-9]*\\.[0-9]+|\\.(?=\\s|$)|[^\\s.]+)")))
 
 (defn- next-token [^String s pos origin]
@@ -180,7 +203,7 @@
 
 (def ^:private extensions ["" ".cpy" ".CPY" ".cbl" ".CBL" ".cob" ".COB"])
 
-(defn- find-copybook [{:keys [name lib]} dirs origin]
+(defn- find-copybook [{:keys [name lib sqlca?]} dirs origin]
   (let [unquote #(if (literal? %) (subs % 1 (dec (count %))) %)
         literal-name (literal? name)
         names (distinct (if literal-name [(unquote name)] [(str/lower-case name) name]))
@@ -188,6 +211,7 @@
         candidates (for [d dirs, l libs, n names, ext (if literal-name [""] extensions)]
                      (io/file d (or l "") (str n ext)))]
     (or (first (filter #(.isFile ^java.io.File %) candidates))
+        (when sqlca? :sqlca)
         (fail origin (str "Copybook " (unquote name) " not found in " (str/join ", " (distinct dirs)))))))
 
 (defn- replacement-pattern [{:keys [mode from]}]
@@ -241,13 +265,18 @@
         (if (.group m 1)
           (recur cursor (.end m))
           (let [origin (origin-at (.start m))
-                stmt (parse-copy s (.end m) origin)
+                include (.group m 2)
+                stmt (if include
+                       {:name include :replacing [] :end (.end m) :sqlca? (= "SQLCA" include)}
+                       (parse-copy s (.end m) origin))
                 f (find-copybook stmt (cons (:dir origin) dirs) origin)
-                path (.getCanonicalPath ^java.io.File f)
-                _ (when (some #{path} stack) (fail origin (str "Recursive COPY of " (.getName ^java.io.File f))))
-                book (normalize-source (slurp f))
+                path (if (= :sqlca f) "SQLCA" (.getCanonicalPath ^java.io.File f))
+                _ (when (some #{path} stack) (fail origin (str "Recursive COPY of " path)))
+                book (normalize-source (if (= :sqlca f) sqlca (slurp f)))
                 _ (swap! (:warnings opts) into (map #(assoc % :file (str f)) (:warnings book)))
-                book-lines (map-indexed (fn [i t] [t {:file (str f) :dir (.getParent f) :line (inc i)
+                book-lines (map-indexed (fn [i t] [t {:file (if (= :sqlca f) "SQLCA" (str f))
+                                                      :dir (if (= :sqlca f) (:dir origin) (.getParent ^java.io.File f))
+                                                      :line (inc i)
                                                       :main-line (:main-line origin)}])
                                         (:lines book))
                 expanded (expand (vec book-lines) opts (conj stack path))
