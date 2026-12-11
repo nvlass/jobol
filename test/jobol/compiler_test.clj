@@ -1638,7 +1638,16 @@
       (is (= {:kind :whenever :cond :error :goto nil} (a "WHENEVER SQLERROR CONTINUE")))
       (is (= {:kind :commit} (a "COMMIT WORK")))
       (is (= {:kind :declare-section} (a "BEGIN DECLARE SECTION")))
-      (is (= :unsupported (:kind (a "DECLARE C1 CURSOR FOR SELECT A FROM T")))))))
+      (is (= :unsupported (:kind (a "UPDATE T SET A = 1 WHERE CURRENT OF C1")))))
+    (testing "cursors"
+      (is (= {:kind :declare-cursor :name "C1" :sql (str "SELECT A FROM T WHERE B > " m) :in [{:ref (r "MIN")}]
+              :hold true :scroll true}
+             (a "DECLARE C1 SCROLL CURSOR WITH HOLD FOR SELECT A FROM T WHERE B > :MIN")))
+      (is (= {:kind :fetch :name "C1" :orientation :relative :step (r "N") :out [{:ref (r "A") :ind (r "AI")}]}
+             (a "FETCH RELATIVE :N FROM C1 INTO :A:AI")))
+      (is (= {:kind :fetch :name "C1" :orientation :next :step nil :out [{:ref (r "A")}]} (a "FETCH C1 INTO :A")))
+      (is (= {:kind :open :name "C1"} (a "OPEN C1")))
+      (is (= :unsupported (:kind (a "DECLARE C1 CURSOR FOR STMT1")))))))
 
 (defn- with-database
   "Runs f with jobol's SQL connection pointed at a fresh in-memory H2 database; f gets a function
@@ -1745,7 +1754,70 @@
       (is (= "-000000900 08003\n"
              (run-src (apply free-program sql-data ["    EXEC SQL DELETE FROM CUST END-EXEC"
                                                     "    DISPLAY SQLCODE \" \" SQLSTATE STOP RUN."]))))))
-  (testing "statements not supported yet say so"
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EXEC SQL DECLARE is not supported yet"
-                          (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL DECLARE C1 CURSOR FOR SELECT A FROM T END-EXEC"
-                                                          "    STOP RUN."))))))
+  (testing "statements not supported yet say so, and so do cursors that are not declared"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EXEC SQL … WHERE CURRENT OF is not supported yet"
+                          (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL DELETE FROM T WHERE CURRENT OF C1 END-EXEC"
+                                                          "    STOP RUN."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Cursor C9 is not declared"
+                          (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL OPEN C9 END-EXEC STOP RUN."))))))
+
+(deftest sql-cursors
+  (testing "OPEN reads the host variables, FETCH to the end, -501/-502, COMMIT keeps only WITH HOLD cursors, scrolling"
+    (with-database
+      (fn [_]
+        (is (= (str/join "\n" ["0002 BOB       " "0003 CY        " "0004 DEE       " "END +000000100"
+                                "REOPEN -000000502" "CLOSE TWICE -000000501" "C1 AFTER COMMIT -000000501"
+                                "LAST DEE       " "RELATIVE -2 BOB       " "FIRST ADA       " "PRIOR +000000100" ""])
+               (run-src (free-program
+                         ["EXEC SQL INCLUDE SQLCA END-EXEC."
+                          "01 WS-MIN PIC 9(4)." "01 WS-ID PIC 9(4)." "01 WS-NAME PIC X(10)." "01 N PIC S9(4) COMP."
+                          "    EXEC SQL DECLARE C1 CURSOR FOR"
+                          "        SELECT ID, NAME FROM CUST WHERE ID > :WS-MIN ORDER BY ID END-EXEC."]
+                         "    EXEC SQL CREATE TABLE CUST (ID INT PRIMARY KEY, NAME VARCHAR(10)) END-EXEC"
+                         "    EXEC SQL INSERT INTO CUST VALUES (1, 'ADA'), (2, 'BOB'), (3, 'CY'), (4, 'DEE') END-EXEC"
+                         "    MOVE 1 TO WS-MIN"
+                         "    EXEC SQL OPEN C1 END-EXEC"
+                         "    MOVE 3 TO WS-MIN"
+                         "    PERFORM UNTIL SQLCODE NOT = 0"
+                         "        EXEC SQL FETCH C1 INTO :WS-ID, :WS-NAME END-EXEC"
+                         "        IF SQLCODE = 0 DISPLAY WS-ID \" \" WS-NAME END-IF"
+                         "    END-PERFORM"
+                         "    DISPLAY \"END \" SQLCODE"
+                         "    EXEC SQL OPEN C1 END-EXEC"
+                         "    DISPLAY \"REOPEN \" SQLCODE"
+                         "    EXEC SQL CLOSE C1 END-EXEC"
+                         "    EXEC SQL CLOSE C1 END-EXEC"
+                         "    DISPLAY \"CLOSE TWICE \" SQLCODE"
+                         "    EXEC SQL DECLARE C2 SCROLL CURSOR WITH HOLD FOR SELECT NAME FROM CUST ORDER BY ID END-EXEC"
+                         "    EXEC SQL OPEN C2 END-EXEC"
+                         "    EXEC SQL OPEN C1 END-EXEC"
+                         "    EXEC SQL COMMIT END-EXEC"
+                         "    EXEC SQL FETCH C1 INTO :WS-ID, :WS-NAME END-EXEC"
+                         "    DISPLAY \"C1 AFTER COMMIT \" SQLCODE"
+                         "    EXEC SQL FETCH LAST FROM C2 INTO :WS-NAME END-EXEC"
+                         "    DISPLAY \"LAST \" WS-NAME"
+                         "    MOVE -2 TO N"
+                         "    EXEC SQL FETCH RELATIVE :N FROM C2 INTO :WS-NAME END-EXEC"
+                         "    DISPLAY \"RELATIVE -2 \" WS-NAME"
+                         "    EXEC SQL FETCH FIRST C2 INTO :WS-NAME END-EXEC"
+                         "    DISPLAY \"FIRST \" WS-NAME"
+                         "    EXEC SQL FETCH PRIOR C2 INTO :WS-NAME END-EXEC"
+                         "    DISPLAY \"PRIOR \" SQLCODE"
+                         "    STOP RUN.")))))))
+  (testing "WHENEVER NOT FOUND ends a FETCH loop; a cursor left open is closed when the run ends"
+    (with-database
+      (fn [_]
+        (let [src (free-program ["EXEC SQL INCLUDE SQLCA END-EXEC." "01 WS-ID PIC 9." "01 TOTAL PIC 99 VALUE 0."]
+                                "    EXEC SQL CREATE TABLE IF NOT EXISTS T (ID INT) END-EXEC"
+                                "    EXEC SQL DELETE FROM T END-EXEC"
+                                "    EXEC SQL INSERT INTO T VALUES (1), (2), (3) END-EXEC"
+                                "    EXEC SQL DECLARE C CURSOR FOR SELECT ID FROM T END-EXEC"
+                                "    EXEC SQL OPEN C END-EXEC"
+                                "    EXEC SQL WHENEVER NOT FOUND GO TO DONE END-EXEC"
+                                "    PERFORM UNTIL TOTAL > 90"
+                                "        EXEC SQL FETCH C INTO :WS-ID END-EXEC"
+                                "        ADD WS-ID TO TOTAL"
+                                "    END-PERFORM."
+                                "DONE. DISPLAY TOTAL STOP RUN.")]
+          (is (= "06\n" (run-src src)))
+          (is (= "06\n" (run-src src) ) "a second run can OPEN the cursor again"))))))

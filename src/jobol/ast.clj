@@ -151,8 +151,10 @@
    :file-status (fn [r] {:status r})
    :data-division (fn [& secs]
                     (let [fds (mapcat :fds (filter map? secs))
-                          entries (concat (mapcat :entries fds) (apply concat (remove map? secs)))]
-                      {:data (vec (concat entries
+                          section-entries (apply concat (remove map? secs))
+                          entries (concat (mapcat :entries fds) (remove :sql-entry section-entries))]
+                      {:sql-decls (vec (keep :sql-entry section-entries))
+                       :data (vec (concat entries
                                           (for [e entries, nm (:indexed-by e)]
                                             {:level 1 :name nm :pic "S9(9)" :usage "COMP-5" :index true
                                              :values [{:lo {:t :num :v "1"}}]})
@@ -185,8 +187,8 @@
    :linage-footing (fn [n] {:footing n})
    :linage-top (fn [n] {:top n})
    :linage-bottom (fn [n] {:bottom n})
-   :storage-section (fn [& entries] (remove :sql-entry entries))
-   :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) (remove :sql-entry entries)))
+   :storage-section (fn [& entries] entries)
+   :linkage-section (fn [& entries] (map #(if (#{1 77} (:level %)) (assoc % :linkage true) %) entries))
    :sql-entry (fn [x] {:sql-entry x})
    :exec-sql (fn [text] (assoc (sql/analyze text) :op :sql))
    :sql-text identity
@@ -502,7 +504,7 @@
     (if (empty? whenevers)
       tree
       (walk/postwalk (fn [x]
-                       (if (and (map? x) (= :sql (:op x)) (#{:exec :commit :rollback} (:kind x)))
+                       (if (and (map? x) (= :sql (:op x)) (#{:exec :commit :rollback :open :fetch :close} (:kind x)))
                          (assoc x :whenever (into {} (comp (take-while #(< (:pos %) (:pos x)))
                                                            (map (juxt :cond :goto)))
                                                   whenevers))

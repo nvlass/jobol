@@ -1826,34 +1826,85 @@
       (gen-goto ctx target)
       (mark ctx skip))))
 
+(defn- push-sql
+  "Pushes the statement's text, with one ? per item each input host variable stands for, and the
+  Object[] of their values."
+  [ctx {:keys [sql in]}]
+  (let [ins (map #(host-items ctx %) in)
+        parts (str/split sql (re-pattern sql/marker) -1)]
+    (ldc-long-string ctx (apply str (first parts)
+                                (mapcat (fn [items part] [(str/join ", " (repeat (count items) "?")) part])
+                                        ins (rest parts))))
+    (push-array ctx "java/lang/Object" (apply concat ins) #(emit-host-value ctx %))))
+
+(defn- out-items [ctx out] (vec (mapcat #(host-items ctx %) out)))
+
+(defn- push-out-spec [ctx items]
+  (ldc ctx (apply str (for [{:keys [kind ind]} items]
+                        (cond-> (if (= :numeric kind) "n" "x") ind str/upper-case)))))
+
+(defn- store-row
+  "Stack: Object[] row or null (no row, or an error). Stores the row in the host variables."
+  [ctx items]
+  (let [row (new-local ctx :obj)
+        done (Label.)]
+    (var-insn ctx Opcodes/ASTORE row)
+    (when (seq items)
+      (var-insn ctx Opcodes/ALOAD row)
+      (jump ctx Opcodes/IFNULL done)
+      (doseq [[i h] (map-indexed vector items)] (store-host ctx row i h))
+      (mark ctx done))))
+
+(defn- cursor
+  "The cursor a statement names, from the program's DECLARE CURSORs; its run-time key is unique to the program."
+  [ctx nm]
+  (if-let [c (get (:cursors ctx) nm)]
+    (assoc c :key (str (:cls ctx) "/" nm))
+    (fail ctx (str "Cursor " nm " is not declared"))))
+
+(def ^:private fetch-orientations {:next 0 :prior 1 :first 2 :last 3 :current 4 :absolute 5 :relative 6})
+
 (defn- gen-sql [ctx s]
   (case (:kind s)
-    (:whenever :declare-section) nil
+    (:whenever :declare-section :declare-cursor) nil
     :unsupported (fail ctx (str (:what s) " is not supported yet"))
-    (:commit :rollback) (do (sql-call ctx (name (:kind s)) "()V")
-                            (gen-sqlca ctx)
-                            (gen-whenever ctx (:whenever s)))
-    :exec (let [ins (map #(host-items ctx %) (:in s))
-                in (apply concat ins)
-                out (vec (mapcat #(host-items ctx %) (:out s)))
-                row (new-local ctx :obj)
-                done (Label.)
-                parts (str/split (:sql s) (re-pattern sql/marker) -1)]
-            (ldc-long-string ctx (apply str (first parts)
-                                        (mapcat (fn [items part] [(str/join ", " (repeat (count items) "?")) part])
-                                                ins (rest parts))))
-            (push-array ctx "java/lang/Object" in #(emit-host-value ctx %))
-            (ldc ctx (apply str (for [{:keys [kind ind]} out]
-                                  (cond-> (if (= :numeric kind) "n" "x") ind str/upper-case))))
+    (:commit :rollback) (sql-call ctx (name (:kind s)) "()V")
+    :exec (let [out (out-items ctx (:out s))]
+            (push-sql ctx s)
+            (push-out-spec ctx out)
             (sql-call ctx "exec" (str "(" STR "[Ljava/lang/Object;" STR ")[Ljava/lang/Object;"))
-            (var-insn ctx Opcodes/ASTORE row)
-            (when (seq out)
-              (var-insn ctx Opcodes/ALOAD row)
-              (jump ctx Opcodes/IFNULL done)
-              (doseq [[i h] (map-indexed vector out)] (store-host ctx row i h))
-              (mark ctx done))
-            (gen-sqlca ctx)
-            (gen-whenever ctx (:whenever s)))))
+            (store-row ctx out))
+    :open (let [c (cursor ctx (:name s))]
+            (ldc ctx (:key c))
+            (push-sql ctx c)
+            (push-bool ctx (:hold c))
+            (push-bool ctx (:scroll c))
+            (sql-call ctx "open" (str "(" STR STR "[Ljava/lang/Object;ZZ)V")))
+    :fetch (let [c (cursor ctx (:name s))
+                 out (out-items ctx (:out s))]
+             (ldc ctx (:key c))
+             (push-int ctx (fetch-orientations (:orientation s)))
+             (if-let [step (:step s)]
+               (do (emit-num ctx step) (bd-call ctx "intValue" "()I"))
+               (push-int ctx 0))
+             (push-out-spec ctx out)
+             (sql-call ctx "fetch" (str "(" STR "II" STR ")[Ljava/lang/Object;"))
+             (store-row ctx out))
+    :close (do (ldc ctx (:key (cursor ctx (:name s))))
+               (sql-call ctx "close" (str "(" STR ")V"))))
+  (when (#{:commit :rollback :exec :open :fetch :close} (:kind s))
+    (gen-sqlca ctx)
+    (gen-whenever ctx (:whenever s))))
+
+(defn- sql-cursors
+  "Every DECLARE CURSOR of the program, by name: in the DATA DIVISION or among the statements."
+  [ctx sql-decls procedure]
+  (reduce (fn [m d]
+            (when (contains? m (:name d)) (fail ctx (str "Cursor " (:name d) " is declared twice")))
+            (assoc m (:name d) d))
+          {}
+          (filter #(= :declare-cursor (:kind %))
+                  (concat sql-decls (filter #(and (map? %) (= :sql (:op %))) (tree-seq coll? seq procedure))))))
 
 (defn- gen-stmt* [ctx s]
   (case (:op s)
@@ -2097,7 +2148,7 @@
 
 (defn- gen-procedures
   "body() runs the procedure division: run$(0, none) when it has paragraphs to run."
-  [^ClassWriter cw cls d files sorts procedure ancestors]
+  [^ClassWriter cw cls d files sorts procedure ancestors sql-decls]
   (let [procs (flatten-procs procedure)
         decls (:declaratives procedure)
         ctx {:cls cls :data d :files files :sorts sorts :procs procs :sections (section-table procs)
@@ -2108,7 +2159,7 @@
         alterable (into (sorted-set)
                         (for [s (tree-seq coll? seq procedure) :when (and (map? s) (= :alter (:op s))), {:keys [from]} (:pairs s)]
                           (:first (find-proc ctx from))))
-        ctx (assoc ctx :alterable alterable)
+        ctx (assoc ctx :alterable alterable :cursors (sql-cursors ctx sql-decls procedure))
         m (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "body" "()V" nil nil)
         r (.visitMethod cw (bit-or Opcodes/ACC_PRIVATE Opcodes/ACC_STATIC) "resetAlter" "()V" nil nil)]
     (.visitCode r)
@@ -2415,7 +2466,7 @@
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (gen-procedures cw cls d files sorts (:procedure ast) ancestors)
+    (gen-procedures cw cls d files sorts (:procedure ast) ancestors (:sql-decls ast))
 
     ;; run(): this program starts the run unit, so it is where STOP RUN ends up.
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)

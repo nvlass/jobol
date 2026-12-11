@@ -135,10 +135,11 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **Indicators:** `:VAR:IND` or `:VAR INDICATOR :IND`. Reading a NULL sets the indicator to -1 and leaves the variable as it was; otherwise it is set to 0. On input, a negative indicator sends NULL.
 - **`EXEC SQL INCLUDE SQLCA END-EXEC`** defines DB2's `SQLCA`; `INCLUDE name` brings in a member like `COPY name`. After each statement jobol sets `SQLCODE`, `SQLSTATE`, `SQLERRML`/`SQLERRMC` (the message, cut to 70 characters), `SQLERRD(3)` (rows changed or found) and `SQLWARN0`, whichever of them the program has.
 - **`SQLCODE`:** 0, or 100 when `SELECT INTO` finds no row and when `UPDATE`, `DELETE`, `INSERT … SELECT` or `MERGE` changes none. A DB2 driver's own SQLCODE is kept. For other databases jobol gives DB2's codes for the conditions programs usually test: -803 (duplicate key), -811 (`SELECT INTO` found more than one row), -305 (NULL with no indicator), -530, -407, -404, -406, -911, -204, -206, -104, -900 (no connection); anything else is -1. `SQLSTATE` is always the driver's.
+- **Cursors:** `DECLARE name [SCROLL] CURSOR [WITH HOLD] FOR select`, in the `DATA DIVISION` or among the statements (it is a declaration: where it is does not matter, and it runs nothing). `OPEN name` runs the query with the host variables' values at that moment. `FETCH [NEXT] [FROM] name INTO :a, :b …` reads the next row, with `SQLCODE` 100 after the last; a `SCROLL` cursor can also `FETCH PRIOR | FIRST | LAST | CURRENT | ABSOLUTE n | RELATIVE n` (`n` a number or a host variable). `CLOSE name`. Opening an open cursor is -502; fetching from or closing one that is not open is -501. `COMMIT` closes the cursors not declared `WITH HOLD`; `ROLLBACK` and the end of the run close them all. Cursor names belong to their program.
 - **`WHENEVER SQLERROR | SQLWARNING | NOT FOUND CONTINUE | GO TO paragraph`** applies to the statements after it in the source text, whatever order they run in, as DB2's precompiler does.
 - **`COMMIT [WORK]`, `ROLLBACK [WORK]`.** A run commits when it ends normally (`STOP RUN`, or the main program ending) and rolls back when it fails.
 - `BEGIN`/`END DECLARE SECTION` and `DECLARE … TABLE` are accepted with no effect.
-- **Not yet:** cursors (`DECLARE CURSOR`, `OPEN`, `FETCH`, `CLOSE`), `CONNECT`, dynamic SQL (`PREPARE`, `EXECUTE`, `SQLDA`), host variables in tables (`OCCURS`) and indicator arrays for host structures. jobol says so when a program uses them.
+- **Not yet:** positioned `UPDATE`/`DELETE … WHERE CURRENT OF`, `CONNECT`, dynamic SQL (`PREPARE`, `EXECUTE`, `SQLDA`, cursors over prepared statements), multi-row `FETCH`, host variables in tables (`OCCURS`) and indicator arrays for host structures. jobol says so when a program uses them.
 
 ## Compiler switches
 
@@ -163,7 +164,7 @@ Candidates for further switches (not implemented):
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
 | `COMP-1`, `COMP-2` | Floating point |
-| `EXEC SQL` cursors, `CONNECT` and dynamic SQL | See [Embedded SQL](#embedded-sql) |
+| `EXEC SQL … WHERE CURRENT OF`, `CONNECT` and dynamic SQL | See [Embedded SQL](#embedded-sql) |
 | `EXEC CICS`, `EXEC DLI` | Transaction-monitor code needs a different approach entirely |
 | Report Writer (`RD`, `GENERATE`) | |
 | Pointers, `ADDRESS OF`, `SET ADDRESS` | |
