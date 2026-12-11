@@ -89,10 +89,25 @@
         :else {:kind :fetch :name nm :orientation (keyword (str/lower-case (or orientation "NEXT")))
                :step step :out out}))))
 
+(def ^:private table-name
+  (let [part "(?:\"(?:[^\"]|\"\")+\"|[A-Z][A-Z0-9_$#@]*)"]
+    (str part "(?:\\." part ")?")))
+
+(defn- positioned
+  "UPDATE table ... WHERE CURRENT OF c, DELETE FROM table WHERE CURRENT OF c: the statement without
+  its WHERE clause, which the run time adds for the cursor's row."
+  [text]
+  (when-let [[_ stmt cursor] (re-matches (re-pattern (str "(?s)(.*?)\\s+WHERE\\s+CURRENT\\s+OF\\s+(" sql-name ")")) text)]
+    (when-let [[_ verb table] (re-find (re-pattern (str "^(UPDATE|DELETE(?:\\s+FROM)?)\\s+(" table-name ")(?![A-Z0-9_$#@])")) stmt)]
+      (let [{:keys [sql in out]} (markers stmt)]
+        (when (empty? out)
+          {:kind :positioned :cursor cursor :table table :sql sql :in in
+           :delete (str/starts-with? verb "DELETE")})))))
+
 (defn analyze
   "{:kind .. } for the text between EXEC SQL and END-EXEC: :whenever, :declare-section, :commit,
-  :rollback, :declare-cursor, :open, :fetch, :close, :unsupported (with :what), or :exec (with :sql,
-  :in and :out)."
+  :rollback, :declare-cursor, :open, :fetch, :close, :positioned, :unsupported (with :what), or :exec
+  (with :sql, :in and :out)."
   [text]
   (let [text (str/trim text)
         words (str/split text #"\s+" 3)
@@ -112,7 +127,7 @@
       (= "CLOSE" first-word) (if-let [[_ nm] (re-matches (re-pattern (str "CLOSE\\s+(" sql-name ")")) text)]
                                {:kind :close :name nm}
                                bad)
-      (re-find #"WHERE\s+CURRENT\s+OF\b" text) {:kind :unsupported :what "EXEC SQL … WHERE CURRENT OF"}
+      (re-find #"WHERE\s+CURRENT\s+OF\b" text) (or (positioned text) bad)
       (#{"DECLARE" "CONNECT" "PREPARE" "EXECUTE" "DESCRIBE" "INCLUDE" "ALLOCATE" "ASSOCIATE" "FREE"} first-word)
       {:kind :unsupported :what (str "EXEC SQL " first-word)}
       :else (assoc (markers text) :kind :exec))))

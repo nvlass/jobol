@@ -10,6 +10,8 @@
   :parse-bench {:extra-paths ["nist"] :jvm-opts ["-Xmx5g"] :main-opts ["-m" "jobol.parse-bench"]}
   :test {:extra-paths ["test"]
          :extra-deps {com.h2database/h2 {:mvn/version "2.5.252"}
+                      org.apache.derby/derby {:mvn/version "10.17.1.0"}
+                      org.apache.derby/derbytools {:mvn/version "10.17.1.0"}
                       io.github.cognitect-labs/test-runner
                       {:git/url "https://github.com/cognitect-labs/test-runner"
                        :sha "dfb30dd6605cb6c0efc275e1df1736f6e90d4d73"}}

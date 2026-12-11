@@ -504,7 +504,7 @@
     (if (empty? whenevers)
       tree
       (walk/postwalk (fn [x]
-                       (if (and (map? x) (= :sql (:op x)) (#{:exec :commit :rollback :open :fetch :close} (:kind x)))
+                       (if (and (map? x) (= :sql (:op x)) (#{:exec :commit :rollback :open :fetch :close :positioned} (:kind x)))
                          (assoc x :whenever (into {} (comp (take-while #(< (:pos %) (:pos x)))
                                                            (map (juxt :cond :goto)))
                                                   whenevers))

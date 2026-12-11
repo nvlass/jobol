@@ -55,11 +55,11 @@ From the REPL:
 - **Procedure:** arithmetic verbs and `COMPUTE` with `ON SIZE ERROR`, `IF`/`EVALUATE`, abbreviated conditions (`A = 1 OR 2`), every `PERFORM` form with true fall-through and `THRU` semantics, `GO TO` (also `DEPENDING ON`), `NEXT SENTENCE`, `CORRESPONDING`; `SEARCH` and `SEARCH ALL`; `STRING`, `UNSTRING`, `INSPECT`, intrinsic functions. Paragraphs of any length (each is its own JVM method, split further when it would pass the 64 KB limit).
 - **Programs:** several per source file, `CALL … USING` with `LINKAGE SECTION`, `RETURN-CODE` (also the exit status), `CANCEL`.
 - **Files:** line/record sequential, `RELATIVE`, `INDEXED` with alternate keys, `FILE STATUS`, `DECLARATIVES`, `SORT`/`MERGE`, `LINAGE` for printed pages.
-- **Databases:** `EXEC SQL` over JDBC: `SELECT … INTO`, `INSERT`/`UPDATE`/`DELETE`, cursors (also scrollable and `WITH HOLD`), host structures, indicators, `VARCHAR`, the `SQLCA`, `WHENEVER`, `COMMIT`/`ROLLBACK`. Bring your own driver.
+- **Databases:** `EXEC SQL` over JDBC: `SELECT … INTO`, `INSERT`/`UPDATE`/`DELETE`, cursors (also scrollable and `WITH HOLD`) with `WHERE CURRENT OF`, host structures, indicators, `VARCHAR`, the `SQLCA`, `WHENEVER`, `COMMIT`/`ROLLBACK`. Bring your own driver.
 - **Screens:** `DISPLAY`/`ACCEPT … AT` with attributes, on an ANSI terminal, as plain lines, or on a virtual screen you can inspect.
 - **Source:** fixed and free format, `COPY … REPLACING`, `REPLACE`, column-72 warnings, errors reported at the copybook line.
 
-Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, positioned SQL updates and dynamic SQL, `EXEC CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
+Not yet: `SCREEN SECTION`, `RECURSIVE`, floating point, dynamic SQL, `EXEC CICS`, EBCDIC. The full list is in [docs/language.md](docs/language.md#not-supported-yet).
 
 ## NIST COBOL-85 suite
 

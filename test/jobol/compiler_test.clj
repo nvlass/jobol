@@ -1638,7 +1638,13 @@
       (is (= {:kind :whenever :cond :error :goto nil} (a "WHENEVER SQLERROR CONTINUE")))
       (is (= {:kind :commit} (a "COMMIT WORK")))
       (is (= {:kind :declare-section} (a "BEGIN DECLARE SECTION")))
-      (is (= :unsupported (:kind (a "UPDATE T SET A = 1 WHERE CURRENT OF C1")))))
+      (is (= :unsupported (:kind (a "UPDATE T SET A = 1 WHERE CURRENT OF")))))
+    (testing "positioned UPDATE and DELETE"
+      (is (= {:kind :positioned :cursor "C1" :table "S.ACCT" :sql (str "UPDATE S.ACCT A SET BAL = BAL * " m)
+              :in [{:ref (r "RATE")}] :delete false}
+             (a "UPDATE S.ACCT A SET BAL = BAL * :RATE WHERE CURRENT OF C1")))
+      (is (= {:kind :positioned :cursor "C1" :table "\"acct\"" :sql "DELETE FROM \"acct\"" :in [] :delete true}
+             (a "DELETE FROM \"acct\" WHERE CURRENT OF C1"))))
     (testing "cursors"
       (is (= {:kind :declare-cursor :name "C1" :sql (str "SELECT A FROM T WHERE B > " m) :in [{:ref (r "MIN")}]
               :hold true :scroll true}
@@ -1755,8 +1761,16 @@
              (run-src (apply free-program sql-data ["    EXEC SQL DELETE FROM CUST END-EXEC"
                                                     "    DISPLAY SQLCODE \" \" SQLSTATE STOP RUN."]))))))
   (testing "statements not supported yet say so, and so do cursors that are not declared"
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EXEC SQL … WHERE CURRENT OF is not supported yet"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EXEC SQL PREPARE is not supported yet"
+                          (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL PREPARE S1 FROM :A END-EXEC"
+                                                          "    STOP RUN."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Cursor C1 is not declared"
                           (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL DELETE FROM T WHERE CURRENT OF C1 END-EXEC"
+                                                          "    STOP RUN."))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"WHERE CURRENT OF C1 changes both T and U"
+                          (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL DECLARE C1 CURSOR FOR SELECT A FROM T END-EXEC"
+                                                          "    EXEC SQL DELETE FROM T WHERE CURRENT OF C1 END-EXEC"
+                                                          "    EXEC SQL DELETE FROM U WHERE CURRENT OF C1 END-EXEC"
                                                           "    STOP RUN."))))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Cursor C9 is not declared"
                           (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL OPEN C9 END-EXEC STOP RUN."))))))
@@ -1821,3 +1835,63 @@
                                 "DONE. DISPLAY TOTAL STOP RUN.")]
           (is (= "06\n" (run-src src)))
           (is (= "06\n" (run-src src) ) "a second run can OPEN the cursor again"))))))
+
+(def ^:private positioned-program
+  (free-program
+   ["EXEC SQL INCLUDE SQLCA END-EXEC."
+    "01 WS-BAL PIC S9(4)." "01 WS-ID PIC 9(4)." "01 WS-ST PIC X." "01 RATE PIC 9 VALUE 2."
+    "    EXEC SQL DECLARE C1 CURSOR FOR SELECT BAL FROM ACCT FOR UPDATE OF BAL, ST END-EXEC."
+    "    EXEC SQL DECLARE C2 CURSOR FOR SELECT X FROM NOKEY FOR UPDATE OF X END-EXEC."
+    "    EXEC SQL DECLARE C3 CURSOR FOR SELECT ID, BAL, ST FROM ACCT ORDER BY ID END-EXEC."]
+   "    EXEC SQL CREATE TABLE ACCT (ID INT PRIMARY KEY, BAL INT, ST CHAR(1)) END-EXEC"
+   "    EXEC SQL CREATE TABLE NOKEY (X INT) END-EXEC"
+   "    EXEC SQL INSERT INTO ACCT VALUES (1, 10, 'N'), (2, -5, 'N'), (3, 30, 'N') END-EXEC"
+   "    EXEC SQL INSERT INTO NOKEY VALUES (1) END-EXEC"
+   "    EXEC SQL UPDATE ACCT SET ST = 'Y' WHERE CURRENT OF C1 END-EXEC"
+   "    DISPLAY \"NOT OPEN \" SQLCODE"
+   "    EXEC SQL OPEN C1 END-EXEC"
+   "    EXEC SQL UPDATE ACCT SET ST = 'Y' WHERE CURRENT OF C1 END-EXEC"
+   "    DISPLAY \"NO FETCH YET \" SQLCODE"
+   "    MOVE 0 TO SQLCODE"
+   "    PERFORM UNTIL SQLCODE NOT = 0"
+   "        EXEC SQL FETCH C1 INTO :WS-BAL END-EXEC"
+   "        IF SQLCODE = 0"
+   "            IF WS-BAL < 0"
+   "                EXEC SQL DELETE FROM ACCT WHERE CURRENT OF C1 END-EXEC"
+   "                DISPLAY \"DELETE \" SQLCODE \" \" SQLERRD(3)"
+   "                EXEC SQL DELETE FROM ACCT WHERE CURRENT OF C1 END-EXEC"
+   "                DISPLAY \"AGAIN \" SQLCODE"
+   "                MOVE 0 TO SQLCODE"
+   "            ELSE"
+   "                EXEC SQL UPDATE ACCT SET BAL = BAL * :RATE, ST = 'Y' WHERE CURRENT OF C1 END-EXEC"
+   "                DISPLAY \"UPDATE \" SQLCODE \" \" SQLERRD(3)"
+   "            END-IF"
+   "        END-IF"
+   "    END-PERFORM"
+   "    EXEC SQL CLOSE C1 END-EXEC"
+   "    EXEC SQL OPEN C2 END-EXEC"
+   "    EXEC SQL FETCH C2 INTO :WS-ID END-EXEC"
+   "    EXEC SQL DELETE FROM NOKEY WHERE CURRENT OF C2 END-EXEC"
+   "    DISPLAY \"NO KEY \" SQLCODE"
+   "    EXEC SQL OPEN C3 END-EXEC"
+   "    PERFORM UNTIL SQLCODE NOT = 0"
+   "        EXEC SQL FETCH C3 INTO :WS-ID, :WS-BAL, :WS-ST END-EXEC"
+   "        IF SQLCODE = 0 DISPLAY WS-ID \" \" WS-BAL \" \" WS-ST END-IF"
+   "    END-PERFORM"
+   "    STOP RUN."))
+
+(defn- positioned-output [no-key]
+  (str/join "\n" ["NOT OPEN -000000507" "NO FETCH YET -000000508" "UPDATE +000000000 +000000001"
+                   "DELETE +000000000 +000000001" "AGAIN -000000508" "UPDATE +000000000 +000000001"
+                   (str "NO KEY " no-key) "0001 +0020 Y" "0003 +0060 Y" ""]))
+
+(deftest sql-positioned
+  (testing "WHERE CURRENT OF by the table's key, when the driver has no positioned statements (H2): an
+            expression and a column the cursor does not select, -507, -508 and -510 for a table without a key"
+    (with-database
+      (fn [_] (is (= (positioned-output "-000000510") (run-src positioned-program))))))
+  (testing "WHERE CURRENT OF as written, for the cursor's name, when the driver has them (Derby)"
+    (System/setProperty "jobol.sql.url" (str "jdbc:derby:memory:" (gensym "jobol") ";create=true"))
+    (try
+      (is (= (positioned-output "+000000000") (run-src positioned-program)))
+      (finally (System/clearProperty "jobol.sql.url")))))

@@ -1879,7 +1879,12 @@
             (push-sql ctx c)
             (push-bool ctx (:hold c))
             (push-bool ctx (:scroll c))
-            (sql-call ctx "open" (str "(" STR STR "[Ljava/lang/Object;ZZ)V")))
+            (if-let [t (:table c)] (ldc ctx t) (insn ctx Opcodes/ACONST_NULL))
+            (sql-call ctx "open" (str "(" STR STR "[Ljava/lang/Object;ZZ" STR ")V")))
+    :positioned (do (ldc ctx (:key (cursor ctx (:cursor s))))
+                    (push-sql ctx s)
+                    (push-bool ctx (:delete s))
+                    (sql-call ctx "positioned" (str "(" STR STR "[Ljava/lang/Object;Z)V")))
     :fetch (let [c (cursor ctx (:name s))
                  out (out-items ctx (:out s))]
              (ldc ctx (:key c))
@@ -1892,19 +1897,26 @@
              (store-row ctx out))
     :close (do (ldc ctx (:key (cursor ctx (:name s))))
                (sql-call ctx "close" (str "(" STR ")V"))))
-  (when (#{:commit :rollback :exec :open :fetch :close} (:kind s))
+  (when (#{:commit :rollback :exec :open :fetch :close :positioned} (:kind s))
     (gen-sqlca ctx)
     (gen-whenever ctx (:whenever s))))
 
 (defn- sql-cursors
-  "Every DECLARE CURSOR of the program, by name: in the DATA DIVISION or among the statements."
+  "Every DECLARE CURSOR of the program, by name: in the DATA DIVISION or among the statements. A cursor
+  that UPDATE or DELETE ... WHERE CURRENT OF names has the :table they change."
   [ctx sql-decls procedure]
-  (reduce (fn [m d]
-            (when (contains? m (:name d)) (fail ctx (str "Cursor " (:name d) " is declared twice")))
-            (assoc m (:name d) d))
-          {}
-          (filter #(= :declare-cursor (:kind %))
-                  (concat sql-decls (filter #(and (map? %) (= :sql (:op %))) (tree-seq coll? seq procedure))))))
+  (let [stmts (filter #(and (map? %) (= :sql (:op %))) (tree-seq coll? seq procedure))
+        tables (reduce (fn [m {:keys [cursor table]}]
+                         (when (and (m cursor) (not= (m cursor) table))
+                           (fail ctx (str "WHERE CURRENT OF " cursor " changes both " (m cursor) " and " table)))
+                         (assoc m cursor table))
+                       {}
+                       (filter #(= :positioned (:kind %)) stmts))]
+    (reduce (fn [m d]
+              (when (contains? m (:name d)) (fail ctx (str "Cursor " (:name d) " is declared twice")))
+              (assoc m (:name d) (assoc d :table (tables (:name d)))))
+            {}
+            (filter #(= :declare-cursor (:kind %)) (concat sql-decls stmts)))))
 
 (defn- gen-stmt* [ctx s]
   (case (:op s)
