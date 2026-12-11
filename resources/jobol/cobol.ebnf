@@ -7,7 +7,7 @@
    its END PROGRAM is contained in it; its END PROGRAM then comes after the outer one's code. *)
 compilation-unit = (program | end-program)+
 (* jobol.parser parses long runs of data entries and procedure code separately, starting from these. *)
-entries = data-entry*
+entries = (data-entry | sql-entry)*
 proc-part = sentence* paragraph* section*
 program = id-division env-division? data-division? proc-division end-program?
 
@@ -91,11 +91,16 @@ fd-clause = 'RECORD' 'CONTAINS'? integer 'CHARACTERS'?
           | 'RECORDING' 'MODE'? 'IS'? WORD
           | 'CODE-SET' 'IS'? WORD
           | 'VALUE' 'OF' (WORD 'IS'? (literal | WORD))+
-storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> data-entry*
-linkage-section = <'LINKAGE' 'SECTION' '.'> data-entry*
+storage-section = <('WORKING-STORAGE' | 'LOCAL-STORAGE') 'SECTION' '.'> (data-entry | sql-entry)*
+linkage-section = <'LINKAGE' 'SECTION' '.'> (data-entry | sql-entry)*
 
 (* A separator period is followed by a space, so VALUE .01, .11 is one entry with two values. *)
 data-entry = level (WORD | <'FILLER'>)? data-clause* <#'\.(?!\S)'>
+(* EXEC SQL in the DATA DIVISION: DECLARE SECTION markers, DECLARE TABLE and, later, cursors. *)
+sql-entry = exec-sql <#'\.(?!\S)'>?
+(* The SQL text runs to END-EXEC; jobol.sql reads it. *)
+exec-sql = <'EXEC' 'SQL'> sql-text <'END-EXEC'>
+sql-text = #'(?s)(?:(?!END-EXEC(?![A-Z0-9-]))[\s\S])*'
 level = #'[0-9]{1,2}(?![0-9A-Z-])'
 <data-clause> = picture | value | occurs | redefines | usage | sign-clause | sync | justified | blank-zero | external | global | renames
 
@@ -149,6 +154,7 @@ end-program = <'END' 'PROGRAM'> (WORD | string-lit) <'.'>
             | call | cancel
             | string-stmt | unstring | inspect
             | stop-run | goback | exit-program | exit-perform | exit-paragraph | exit | continue | next-sentence
+            | exec-sql
 
 (* Where a conditional statement (one with AT END, INVALID KEY, ON SIZE ERROR ... and no END-x) ends:
    at the sentence's period, or where the statement that contains it goes on. *)

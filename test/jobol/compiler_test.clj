@@ -7,7 +7,8 @@
             [jobol.data :as data]
             [jobol.parser :as parser]
             [jobol.preprocess :refer [preprocess preprocess-source]]
-            [jobol.repl :as cob])
+            [jobol.repl :as cob]
+            [jobol.sql :as sql])
   (:import [jobol.rt Program Rt]))
 
 (defn- run-capturing [compiled ^String stdin]
@@ -1616,3 +1617,135 @@
                    (free-program ["01 A PIC 9."] "    MOVE 1 TO A." "P2. ADD." "P3. DISPLAY A.")]]
         (is (some? (error src nil)))
         (is (= (error src nil) (error src 1)))))))
+
+(deftest sql-text
+  (let [a sql/analyze
+        r (fn [n & quals] {:t :ref :name n :quals (vec quals)})
+        m sql/marker]
+    (testing "input host variables become markers; INTO lists become outputs, with indicators"
+      (is (= {:kind :exec :sql (str "SELECT A, B  FROM T WHERE K = " m " AND X = ':Y'")
+              :in [{:ref (r "WS-K")}]
+              :out [{:ref (r "WS-A")} {:ref (r "WS-B") :ind (r "B-IND")}]}
+             (a "SELECT A, B INTO :WS-A, :WS-B:B-IND FROM T WHERE K = :WS-K AND X = ':Y'"))))
+    (testing "GROUP.NAME is NAME OF GROUP, INDICATOR is optional, :: casts and INSERT INTO stay"
+      (is (= {:kind :exec :sql (str "INSERT INTO T VALUES (" m ", " m ") RETURNING X::INT")
+              :in [{:ref (r "ID" "C")} {:ref (r "N") :ind (r "NI")}] :out []}
+             (a "INSERT INTO T VALUES (:C.ID, :N INDICATOR :NI) RETURNING X::INT"))))
+    (testing "a name does not take in a minus sign"
+      (is (= [(r "A-1") (r "B")] (map :ref (:in (a "UPDATE T SET X = :A-1-:B"))))))
+    (testing "statements jobol handles itself"
+      (is (= {:kind :whenever :cond :not-found :goto "DONE"} (a "WHENEVER NOT FOUND GO TO DONE")))
+      (is (= {:kind :whenever :cond :error :goto nil} (a "WHENEVER SQLERROR CONTINUE")))
+      (is (= {:kind :commit} (a "COMMIT WORK")))
+      (is (= {:kind :declare-section} (a "BEGIN DECLARE SECTION")))
+      (is (= :unsupported (:kind (a "DECLARE C1 CURSOR FOR SELECT A FROM T")))))))
+
+(defn- with-database
+  "Runs f with jobol's SQL connection pointed at a fresh in-memory H2 database; f gets a function
+  that runs a query on it and returns the rows."
+  [f]
+  (let [url (str "jdbc:h2:mem:" (gensym "jobol") ";DB_CLOSE_DELAY=-1")
+        query (fn [q] (with-open [c (java.sql.DriverManager/getConnection url)
+                                  rs (.executeQuery (.createStatement c) q)]
+                        (let [n (.getColumnCount (.getMetaData rs))]
+                          (vec (for [_ (repeatedly #(.next rs)) :while _]
+                                 (vec (for [i (range 1 (inc n))] (str (.getObject rs (int i))))))))))]
+    (System/setProperty "jobol.sql.url" url)
+    (try (f query) (finally (System/clearProperty "jobol.sql.url")))))
+
+(def ^:private sql-data
+  ["EXEC SQL INCLUDE SQLCA END-EXEC."
+   "01 WS-ID PIC 9(4)." "01 WS-NAME PIC X(10)." "01 WS-BAL PIC S9(5)V99 COMP-3."
+   "01 WS-NOTE. 49 WS-NOTE-LEN PIC S9(4) COMP-5. 49 WS-NOTE-TEXT PIC X(20)."
+   "01 NOTE-IND PIC S9(4) COMP-5."
+   "01 CUST-REC. 05 C-ID PIC 9(4). 05 C-NAME PIC X(10)."
+   "01 SHOW-BAL PIC -(5)9.99." "01 T PIC X OCCURS 2." "01 I PIC 9 VALUE 3."])
+
+(def ^:private create-cust
+  ["    EXEC SQL CREATE TABLE CUST (ID INT PRIMARY KEY, NAME VARCHAR(10), BAL DECIMAL(7,2),"
+   "        NOTE VARCHAR(20)) END-EXEC"])
+
+(deftest embedded-sql
+  (testing "INSERT, SELECT INTO, UPDATE and DELETE, host structures, VARCHAR, indicators and the SQLCA"
+    (with-database
+      (fn [_]
+        (is (= (str/join "\n" ["INSERT +000000000 ROWS +000000001" "DUP -000000803 23505"
+                                "GOT [ADA       ]     12.50 IND -0001"
+                                "NOTE [PAID                ] LEN +0004 IND +0000"
+                                "REC 0002 BOB       " "NONE +000000100 02000" "DELETE +000000100" ""])
+               (run-src (apply free-program sql-data
+                               (concat create-cust
+                                       ["    MOVE 1 TO WS-ID MOVE \"ADA\" TO WS-NAME MOVE 12.5 TO WS-BAL"
+                                        "    EXEC SQL INSERT INTO CUST (ID, NAME, BAL) VALUES (:WS-ID, :WS-NAME, :WS-BAL) END-EXEC"
+                                        "    DISPLAY \"INSERT \" SQLCODE \" ROWS \" SQLERRD(3)"
+                                        "    MOVE 2 TO C-ID MOVE \"BOB\" TO C-NAME"
+                                        "    EXEC SQL INSERT INTO CUST (ID, NAME) VALUES (:CUST-REC) END-EXEC"
+                                        "    EXEC SQL INSERT INTO CUST (ID, NAME) VALUES (:C-ID, 'X') END-EXEC"
+                                        "    DISPLAY \"DUP \" SQLCODE \" \" SQLSTATE"
+                                        "    EXEC SQL SELECT NAME, BAL, NOTE INTO :WS-NAME, :WS-BAL, :WS-NOTE :NOTE-IND"
+                                        "        FROM CUST WHERE ID = :WS-ID END-EXEC"
+                                        "    MOVE WS-BAL TO SHOW-BAL"
+                                        "    DISPLAY \"GOT [\" WS-NAME \"] \" SHOW-BAL \" IND \" NOTE-IND"
+                                        "    MOVE \"PAID\" TO WS-NOTE-TEXT MOVE 4 TO WS-NOTE-LEN"
+                                        "    EXEC SQL UPDATE CUST SET NOTE = :WS-NOTE WHERE ID = :WS-ID END-EXEC"
+                                        "    MOVE SPACES TO WS-NOTE-TEXT"
+                                        "    EXEC SQL SELECT NOTE INTO :WS-NOTE:NOTE-IND FROM CUST WHERE ID = 1 END-EXEC"
+                                        "    DISPLAY \"NOTE [\" WS-NOTE-TEXT \"] LEN \" WS-NOTE-LEN \" IND \" NOTE-IND"
+                                        "    EXEC SQL SELECT ID, NAME INTO :CUST-REC FROM CUST WHERE ID = 2 END-EXEC"
+                                        "    DISPLAY \"REC \" C-ID \" \" C-NAME"
+                                        "    EXEC SQL SELECT NAME INTO :WS-NAME FROM CUST WHERE ID = 9 END-EXEC"
+                                        "    DISPLAY \"NONE \" SQLCODE \" \" SQLSTATE"
+                                        "    EXEC SQL DELETE FROM CUST WHERE ID = 77 END-EXEC"
+                                        "    DISPLAY \"DELETE \" SQLCODE"
+                                        "    STOP RUN."]))))))))
+  (testing "a NULL into a host variable with no indicator, and a SELECT INTO with several rows"
+    (with-database
+      (fn [_]
+        (is (= "-000000305 -000000811\n"
+               (run-src (apply free-program sql-data
+                               (concat create-cust
+                                       ["    EXEC SQL INSERT INTO CUST (ID) VALUES (1), (2) END-EXEC"
+                                        "    EXEC SQL SELECT NOTE INTO :WS-NAME FROM CUST WHERE ID = 1 END-EXEC"
+                                        "    DISPLAY SQLCODE \" \" WITH NO ADVANCING"
+                                        "    EXEC SQL SELECT ID INTO :WS-ID FROM CUST END-EXEC"
+                                        "    DISPLAY SQLCODE STOP RUN."]))))))))
+  (testing "WHENEVER applies to the statements after it in the text, not in the order they run"
+    (with-database
+      (fn [_]
+        (is (= "FIRST +000000100\nCAUGHT\n"
+               (run-src (apply free-program sql-data
+                               (concat create-cust
+                                       ["    PERFORM SETUP PERFORM LOOK"
+                                        "    DISPLAY \"FIRST \" SQLCODE"
+                                        "    PERFORM LOOK2 STOP RUN."
+                                        "LOOK. EXEC SQL SELECT ID INTO :WS-ID FROM CUST END-EXEC."
+                                        "SETUP. EXEC SQL WHENEVER NOT FOUND GO TO CAUGHT END-EXEC."
+                                        "LOOK2. EXEC SQL SELECT ID INTO :WS-ID FROM CUST END-EXEC."
+                                        "    DISPLAY \"NOT CAUGHT\" STOP RUN."
+                                        "CAUGHT. DISPLAY \"CAUGHT\" STOP RUN."]))))))))
+  (testing "the end of the run commits; a run that fails rolls back, and so does ROLLBACK"
+    (with-database
+      (fn [query]
+        (run-src (apply free-program sql-data (concat create-cust ["    EXEC SQL INSERT INTO CUST (ID) VALUES (1) END-EXEC STOP RUN."])))
+        (is (thrown? Exception
+                     (run-src (apply free-program sql-data
+                                     ["    EXEC SQL INSERT INTO CUST (ID) VALUES (2) END-EXEC"
+                                      "    MOVE \"X\" TO T(I) STOP RUN."]))))
+        (run-src (apply free-program sql-data
+                        ["    EXEC SQL INSERT INTO CUST (ID) VALUES (3) END-EXEC"
+                         "    EXEC SQL ROLLBACK END-EXEC"
+                         "    EXEC SQL INSERT INTO CUST (ID) VALUES (4) END-EXEC"
+                         "    EXEC SQL COMMIT WORK END-EXEC"
+                         "    EXEC SQL INSERT INTO CUST (ID) VALUES (5) END-EXEC"
+                         "    GOBACK."]))
+        (is (= [["1"] ["4"] ["5"]] (query "SELECT ID FROM CUST ORDER BY ID"))))))
+  (testing "with no database configured, statements fail with SQLCODE -900"
+    (System/clearProperty "jobol.sql.url")
+    (when-not (System/getenv "JOBOL_SQL_URL")
+      (is (= "-000000900 08003\n"
+             (run-src (apply free-program sql-data ["    EXEC SQL DELETE FROM CUST END-EXEC"
+                                                    "    DISPLAY SQLCODE \" \" SQLSTATE STOP RUN."]))))))
+  (testing "statements not supported yet say so"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"EXEC SQL DECLARE is not supported yet"
+                          (c/compile-source (free-program ["01 A PIC X."] "    EXEC SQL DECLARE C1 CURSOR FOR SELECT A FROM T END-EXEC"
+                                                          "    STOP RUN."))))))

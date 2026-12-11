@@ -121,11 +121,34 @@
                      :when (and (str/starts-with? (.getName e) "jobol/rt/") (not (.isDirectory e)))]
                  [(.getName e) (with-open [in (.getInputStream jar e)] (.readAllBytes in))]))))))
 
+(defn- lib-entries
+  "[path bytes] of a jar's files, without its manifest and signature files (they would not match)."
+  [jar]
+  (with-open [z (java.util.zip.ZipFile. (io/file jar))]
+    (vec (for [^java.util.zip.ZipEntry e (enumeration-seq (.entries z))
+               :let [p (.getName e)]
+               :when (not (or (.isDirectory e) (= "META-INF/MANIFEST.MF" p)
+                              (re-matches #"META-INF/[^/]+\.(?:SF|RSA|DSA|EC)" p)))]
+           [p (with-open [in (.getInputStream z e)] (.readAllBytes in))]))))
+
+(defn- merge-entries
+  "The first entry for each path, except service registrations (META-INF/services), which add up."
+  [entries]
+  (let [merged (reduce (fn [m [p ^bytes bs]]
+                         (cond
+                           (not (contains? m p)) (assoc m p bs)
+                           (str/starts-with? p "META-INF/services/")
+                           (assoc m p (.getBytes (str (String. ^bytes (m p) "UTF-8") "\n" (String. bs "UTF-8")) "UTF-8"))
+                           :else m))
+                       {} entries)]
+    (map (fn [p] [p (merged p)]) (distinct (map first entries)))))
+
 (defn write-jar!
   "Writes a runnable jar: the given compilations, every program they CALL by literal name that is found
-  as source in :call-paths (transitively), and the jobol runtime. Main-Class is the first program.
+  as source in :call-paths (transitively), the jobol runtime, and the contents of the :libs jars (a
+  JDBC driver, say). Main-Class is the first program.
   Returns {:file .. :programs [class names] :missing [CALLed names not found]}."
-  [compiled-list jar-path {:keys [call-paths on-warnings] :as opts}]
+  [compiled-list jar-path {:keys [call-paths on-warnings libs] :as opts}]
   (let [warn (or on-warnings (constantly nil))
         all (loop [queue (vec compiled-list), done []]
               (if (empty? queue)
@@ -147,8 +170,10 @@
         f (io/file jar-path)]
     (io/make-parents f)
     (with-open [out (java.util.jar.JarOutputStream. (io/output-stream f) manifest)]
-      (doseq [[path ^bytes bs] (concat (for [{:keys [class-name bytes]} classes] [(str class-name ".class") bytes])
-                                       (runtime-entries))]
+      (doseq [[path ^bytes bs] (->> (concat (for [{:keys [class-name bytes]} classes] [(str class-name ".class") bytes])
+                                            (runtime-entries)
+                                            (mapcat lib-entries libs))
+                                    merge-entries)]
         (.putNextEntry out (java.util.jar.JarEntry. ^String path))
         (.write out bs)
         (.closeEntry out)))

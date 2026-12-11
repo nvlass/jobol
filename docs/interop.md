@@ -5,7 +5,7 @@
 ```sh
 jobol run file.cbl [more.cbl …] [-I copydir] [-L calldir] [-f switch=value …]
 jobol compile file.cbl [more.cbl …] [-I copydir] [-d outdir] [-f switch=value …]
-jobol compile file.cbl [more.cbl …] [-I copydir] [-L calldir] --jar out.jar [-f switch=value …]
+jobol compile file.cbl [more.cbl …] [-I copydir] [-L calldir] --jar out.jar [--with lib.jar …] [-f switch=value …]
 jobol parse | ast | expand file.cbl
 jobol version
 ```
@@ -15,6 +15,8 @@ jobol version
 - **`run`** compiles in memory and runs the first program of the first file. Further files are loaded first, so their programs can be CALLed. The exit status is the program's `RETURN-CODE`, as with a DOS program's `ERRORLEVEL`.
 - **`compile`** writes one `.class` per program. Run them with the runtime on the classpath: `java -cp jobol-rt-VERSION.jar:outdir PROGRAM` (or `target/classes` in a source checkout). A compiled program's `main` also exits with `RETURN-CODE`.
 - **`compile --jar out.jar`** writes one runnable jar instead: the programs in the files given, every program they `CALL "NAME"` by literal name that is found as source on the call path (and the programs those call, and so on), and the runtime. `java -jar out.jar` runs the first program. Literal CALL targets that are not found are reported as a warning. Programs CALLed through a data item (`CALL WS-NAME`) cannot be seen at compile time; pass their files explicitly. Anything not in the jar must be on the classpath at run time.
+- **`--with lib.jar`** (repeatable) copies a jar's classes into the `--jar` output, typically a JDBC driver, so the program runs with `java -jar` alone. Driver registrations (`META-INF/services`) from several jars are merged.
+- **`--sql-url url`**, **`--sql-user name`**, **`--sql-password secret`** (for `run`) set the database `EXEC SQL` uses; see [Databases](#databases-exec-sql).
 - **`-I dir`** adds a copybook directory (`COBCPY` is searched too). **`-L dir`** sets where `CALL` looks for source (default: the main file's directory).
 - **`-f switch=value`** sets a compiler switch, for behaviour that differs between COBOL compilers (`-f accept=characters`). It is repeatable, and applies to programs compiled on `CALL` and put in a jar too. The switches are listed in [language.md](language.md#compiler-switches).
 - **`parse`**, **`ast`** and **`expand`** print the parse tree, the AST, and the source after `COPY`/`REPLACE`.
@@ -71,6 +73,32 @@ p.reset();
 ```
 
 To load the same program more than once with separate storage, define it in separate `jobol.rt.ProgramLoader`s (`new ProgramLoader().define(name, bytes)`).
+
+## Databases (EXEC SQL)
+
+Programs with `EXEC SQL` (see [language.md](language.md#embedded-sql)) reach their database through JDBC. jobol does not ship a driver: the driver jar must be on the classpath when the program runs.
+
+| How the program runs | Where the driver goes |
+|---|---|
+| `jobol run` | `JOBOL_CLASSPATH=/path/to/driver.jar jobol run prog.cbl` (several jars separated by `:`, `;` on Windows) |
+| A jar from `compile --jar` | Bundled in it with `--with driver.jar`, then `java -jar prog.jar` |
+| Classes from `compile` | `java -cp jobol-rt-VERSION.jar:driver.jar:outdir PROGRAM` |
+| Clojure | A dependency of your project (`com.h2database/h2`, `org.postgresql/postgresql` …) |
+
+**Which database.** Each thread uses one connection, found in this order:
+
+1. **One you give it** with `jobol.rt.Sql.setConnection(conn)`. jobol neither commits nor closes it: transactions are yours. Use this when the program runs inside an application that owns the transaction, such as an HTTP handler.
+2. **A pool you give it** with `jobol.rt.Sql.setDataSource(ds)`. jobol takes a connection from it on the first statement of a run, and commits and closes it (back to the pool) when the run ends.
+3. **A URL:** `--sql-url` on the command line, the `jobol.sql.url` system property (`java -Djobol.sql.url=… -jar prog.jar`), or the `JOBOL_SQL_URL` environment variable, with `--sql-user`/`jobol.sql.user`/`JOBOL_SQL_USER` and `--sql-password`/`jobol.sql.password`/`JOBOL_SQL_PASSWORD`. Like a pool's, this connection is committed and closed when the run ends. Prefer the environment variable for the password: command lines are visible to other users of the machine.
+
+Connections jobol opens have auto-commit off. The run commits when it ends normally and rolls back when it fails; `EXEC SQL COMMIT` and `ROLLBACK` work in between. With no database configured, every statement fails with `SQLCODE` -900 and `SQLSTATE` 08003.
+
+From Clojure, for example with an in-memory H2 database:
+
+```clojure
+(System/setProperty "jobol.sql.url" "jdbc:h2:mem:demo;DB_CLOSE_DELAY=-1")
+(cob/cobol "customers.cbl")
+```
 
 ## How CALL finds programs
 

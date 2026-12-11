@@ -2,7 +2,8 @@
   (:require [clojure.string :as str]
             [clojure.walk :as walk]
             [jobol.data :as data]
-            [jobol.options :as options])
+            [jobol.options :as options]
+            [jobol.sql :as sql])
   (:import [org.objectweb.asm ClassWriter MethodVisitor Label Opcodes Type]
            [java.nio.charset StandardCharsets]))
 
@@ -1703,6 +1704,157 @@
           (doseq [a assigns] (gen-assign ctx a))
           (when rem-assign (gen-assign ctx rem-assign))))))
 
+;; ---------------------------------------------------------------- EXEC SQL
+
+(def ^:private SQL "jobol/rt/Sql")
+
+(defn- sql-call [ctx name desc]
+  (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC SQL name desc false))
+
+(defn- node-ref [n] {:t :ref :name (:name n) :quals [] :node (:id n)})
+
+(defn- varchar?
+  "A group of two level-49 items, a binary length and the text: SQL's VARCHAR as a host variable."
+  [ctx n]
+  (let [[l t :as kids] (map (:nodes (:data ctx)) (:children n))]
+    (and (= 2 (count kids)) (every? #(= 49 (:level %)) kids)
+         (= :numeric (:kind l)) (not= :numeric (:kind t)))))
+
+(defn- host-items
+  "The host variables a reference stands for: a group is a host structure, one per elementary item,
+  except a VARCHAR group; each as {:ref .. :kind :numeric|:alnum|:varchar (:len :text) (:ind ..)}."
+  [ctx {:keys [ref ind]}]
+  (let [n (data/resolve-data (:data ctx) ref)
+        nodes (:nodes (:data ctx))]
+    (letfn [(items [n ref]
+              (cond
+                (seq (:dims n)) (fail ctx (str "Host variable " (:name ref) " is in a table (OCCURS); that is not supported yet"))
+                (and (seq (:children n)) (varchar? ctx n))
+                (let [[l t] (map nodes (:children n))]
+                  [{:ref ref :kind :varchar :len (node-ref l) :text (node-ref t)}])
+                (seq (:children n)) (mapcat #(items (nodes %) (node-ref (nodes %))) (:children n))
+                :else [{:ref ref :kind (if (= :numeric (:kind n)) :numeric :alnum)}]))]
+      (let [xs (items n ref)]
+        (when (and ind (< 1 (count xs)))
+          (fail ctx (str "An indicator for the host structure " (:name ref) " is not supported yet")))
+        (cond-> (vec xs) ind (assoc-in [0 :ind] ind))))))
+
+(defn- emit-host-value
+  "Pushes a host variable's value for JDBC: BigDecimal, String, or null when its indicator is negative."
+  [ctx {:keys [ref kind len text ind]}]
+  (let [value #(case kind
+                 :numeric (emit-num ctx ref)
+                 :alnum (emit-str ctx ref :raw)
+                 :varchar (do (emit-str ctx text :raw) (emit-num ctx len)
+                              (sql-call ctx "varchar" (str "(" STR BD ")" STR))))]
+    (if ind
+      (let [null (Label.) done (Label.)]
+        (emit-num ctx ind)
+        (bd-call ctx "signum" "()I")
+        (jump ctx Opcodes/IFLT null)
+        (value)
+        (jump ctx Opcodes/GOTO done)
+        (mark ctx null)
+        (insn ctx Opcodes/ACONST_NULL)
+        (mark ctx done))
+      (value))))
+
+(defn- move-from-stack
+  "Stack: a BigDecimal (numeric) or String; MOVEs it to ref."
+  [ctx ref kind]
+  (let [tmp (new-local ctx :obj)]
+    (var-insn ctx Opcodes/ASTORE tmp)
+    (gen-move ctx {:t :local :idx tmp :kind kind} ref)))
+
+(defn- store-host
+  "Stack: Object[] row. Stores column i in a host variable (and its indicator); a NULL leaves the
+  variable as it was and sets the indicator to -1."
+  [ctx row i {:keys [ref kind len text ind]}]
+  (let [null (Label.) done (Label.)]
+    (var-insn ctx Opcodes/ALOAD row) (push-int ctx i) (insn ctx Opcodes/AALOAD)
+    (jump ctx Opcodes/IFNULL null)
+    (when ind (gen-move ctx {:t :num :v "0"} ind))
+    (var-insn ctx Opcodes/ALOAD row) (push-int ctx i) (insn ctx Opcodes/AALOAD)
+    (case kind
+      :numeric (do (.visitTypeInsn (mv ctx) Opcodes/CHECKCAST "java/math/BigDecimal") (move-from-stack ctx ref :numeric))
+      :alnum (do (.visitTypeInsn (mv ctx) Opcodes/CHECKCAST "java/lang/String") (move-from-stack ctx ref :alnum))
+      :varchar (let [n (data/resolve-data (:data ctx) text)]
+                 (.visitTypeInsn (mv ctx) Opcodes/CHECKCAST "java/lang/String")
+                 (insn ctx Opcodes/DUP)
+                 (move-from-stack ctx text :alnum)
+                 (push-int ctx (:size n))
+                 (sql-call ctx "varLength" (str "(" STR "I)" BD))
+                 (move-from-stack ctx len :numeric)))
+    (jump ctx Opcodes/GOTO done)
+    (mark ctx null)
+    (when ind (gen-move ctx {:t :num :v "-1"} ind))
+    (mark ctx done)))
+
+(defn- data-node
+  "The node named name in this program's data, when there is exactly one."
+  [ctx name]
+  (let [hits ((:by-name (:data ctx)) name)]
+    (when (= 1 (count hits)) ((:nodes (:data ctx)) (:id (first hits))))))
+
+(defn- gen-sqlca
+  "Copies the last statement's outcome into whichever SQLCA fields the program has."
+  [ctx]
+  (doseq [[field getter desc kind] [["SQLCODE" "code" "()I" :numeric]
+                                    ["SQLSTATE" "state" (str "()" STR) :alnum]
+                                    ["SQLERRML" "messageLength" "()I" :numeric]
+                                    ["SQLERRMC" "message" (str "()" STR) :alnum]
+                                    ["SQLERRD" "rows" "()I" :numeric]
+                                    ["SQLWARN0" "warning" (str "()" STR) :alnum]]
+          :let [n (data-node ctx field)]
+          :when n
+          :let [ref (cond-> (node-ref n)
+                      (= "SQLERRD" field) (assoc :subs [{:t :num :v "3"}]))]
+          :when (= (count (:dims n)) (count (:subs ref)))]
+    (sql-call ctx getter desc)
+    (when (= "()I" desc)
+      (insn ctx Opcodes/I2L)
+      (.visitMethodInsn (mv ctx) Opcodes/INVOKESTATIC "java/math/BigDecimal" "valueOf" (str "(J)" BD) false))
+    (move-from-stack ctx ref kind)))
+
+(defn- gen-whenever [ctx whenever]
+  (doseq [[c test] [[:not-found "isNotFound"] [:error "isError"] [:warning "isWarning"]]
+          :let [target (get whenever c)]
+          :when target]
+    (let [skip (Label.)]
+      (sql-call ctx test "()Z")
+      (jump ctx Opcodes/IFEQ skip)
+      (gen-goto ctx target)
+      (mark ctx skip))))
+
+(defn- gen-sql [ctx s]
+  (case (:kind s)
+    (:whenever :declare-section) nil
+    :unsupported (fail ctx (str (:what s) " is not supported yet"))
+    (:commit :rollback) (do (sql-call ctx (name (:kind s)) "()V")
+                            (gen-sqlca ctx)
+                            (gen-whenever ctx (:whenever s)))
+    :exec (let [ins (map #(host-items ctx %) (:in s))
+                in (apply concat ins)
+                out (vec (mapcat #(host-items ctx %) (:out s)))
+                row (new-local ctx :obj)
+                done (Label.)
+                parts (str/split (:sql s) (re-pattern sql/marker) -1)]
+            (ldc-long-string ctx (apply str (first parts)
+                                        (mapcat (fn [items part] [(str/join ", " (repeat (count items) "?")) part])
+                                                ins (rest parts))))
+            (push-array ctx "java/lang/Object" in #(emit-host-value ctx %))
+            (ldc ctx (apply str (for [{:keys [kind ind]} out]
+                                  (cond-> (if (= :numeric kind) "n" "x") ind str/upper-case))))
+            (sql-call ctx "exec" (str "(" STR "[Ljava/lang/Object;" STR ")[Ljava/lang/Object;"))
+            (var-insn ctx Opcodes/ASTORE row)
+            (when (seq out)
+              (var-insn ctx Opcodes/ALOAD row)
+              (jump ctx Opcodes/IFNULL done)
+              (doseq [[i h] (map-indexed vector out)] (store-host ctx row i h))
+              (mark ctx done))
+            (gen-sqlca ctx)
+            (gen-whenever ctx (:whenever s)))))
+
 (defn- gen-stmt* [ctx s]
   (case (:op s)
     :display (gen-display ctx s)
@@ -1785,6 +1937,7 @@
                 (gen-stmts (assoc ctx :sentence-end end) (:body s))
                 (mark ctx end))
     :next-sentence (jump ctx Opcodes/GOTO (or (:sentence-end ctx) (fail ctx "NEXT SENTENCE outside a sentence")))
+    :sql (gen-sql ctx s)
     :noop nil))
 
 (defn- gen-stmt [ctx s]
@@ -2267,9 +2420,10 @@
     ;; run(): this program starts the run unit, so it is where STOP RUN ends up.
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
           ctx {:mv m :cls cls}
-          start (Label.) end (Label.) handler (Label.) done (Label.)]
+          start (Label.) end (Label.) handler (Label.) failed (Label.) done (Label.)]
       (.visitCode m)
       (.visitTryCatchBlock m start end handler "jobol/rt/StopRun")
+      (.visitTryCatchBlock m start end failed nil)
       (mark ctx start)
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "body" "()V" false)
       (mark ctx end)
@@ -2279,7 +2433,12 @@
       (mark ctx done)
       (.visitMethodInsn m Opcodes/INVOKESTATIC cls "closeFiles" "()V" false)
       (.visitMethodInsn m Opcodes/INVOKESTATIC FILE "closeShared" "()V" false)
+      (sql-call ctx "endRun" "()V")
       (insn ctx Opcodes/RETURN)
+      ;; a run that fails rolls back the database work jobol's own connection did
+      (mark ctx failed)
+      (sql-call ctx "abortRun" "()V")
+      (insn ctx Opcodes/ATHROW)
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
