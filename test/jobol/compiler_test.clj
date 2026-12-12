@@ -1891,6 +1891,7 @@
     (with-database
       (fn [_] (is (= (positioned-output "-000000510") (run-src positioned-program))))))
   (testing "WHERE CURRENT OF as written, for the cursor's name, when the driver has them (Derby)"
+    (System/setProperty "derby.stream.error.file" (str (java.io.File/createTempFile "derby" ".log")))
     (System/setProperty "jobol.sql.url" (str "jdbc:derby:memory:" (gensym "jobol") ";create=true"))
     (try
       (is (= (positioned-output "+000000000") (run-src positioned-program)))
