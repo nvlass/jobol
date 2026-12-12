@@ -136,10 +136,13 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 - **`EXEC SQL INCLUDE SQLCA END-EXEC`** defines DB2's `SQLCA`; `INCLUDE name` brings in a member like `COPY name`. After each statement jobol sets `SQLCODE`, `SQLSTATE`, `SQLERRML`/`SQLERRMC` (the message, cut to 70 characters), `SQLERRD(3)` (rows changed or found) and `SQLWARN0`, whichever of them the program has.
 - **`SQLCODE`:** 0, or 100 when `SELECT INTO` finds no row and when `UPDATE`, `DELETE`, `INSERT … SELECT` or `MERGE` changes none. A DB2 driver's own SQLCODE is kept. For other databases jobol gives DB2's codes for the conditions programs usually test: -803 (duplicate key), -811 (`SELECT INTO` found more than one row), -305 (NULL with no indicator), -530, -407, -404, -406, -911, -204, -206, -104, -900 (no connection); anything else is -1. `SQLSTATE` is always the driver's.
 - **Cursors:** `DECLARE name [SCROLL] CURSOR [WITH HOLD] FOR select`, in the `DATA DIVISION` or among the statements (it is a declaration: where it is does not matter, and it runs nothing). `OPEN name` runs the query with the host variables' values at that moment. `FETCH [NEXT] [FROM] name INTO :a, :b …` reads the next row, with `SQLCODE` 100 after the last; a `SCROLL` cursor can also `FETCH PRIOR | FIRST | LAST | CURRENT | ABSOLUTE n | RELATIVE n` (`n` a number or a host variable). `CLOSE name`. Opening an open cursor is -502; fetching from or closing one that is not open is -501. `COMMIT` closes the cursors not declared `WITH HOLD`; `ROLLBACK` and the end of the run close them all. Cursor names belong to their program.
+- **Positioned `UPDATE table SET … WHERE CURRENT OF cursor` and `DELETE FROM table WHERE CURRENT OF cursor`** change the row the cursor last fetched; after a `DELETE` the cursor is on no row until the next `FETCH`. -507 when the cursor is not open, -508 when it is on no row. How it is done depends on the driver:
+  - When the driver supports positioned statements (`DatabaseMetaData.supportsPositionedUpdate`/`Delete`: DB2, Derby, …), the statement goes to the database as written, for the cursor's name. The database's own rules apply: DB2 and Derby want `FOR UPDATE OF` listing the columns you change, and a cursor with `ORDER BY` cannot be updated.
+  - Otherwise (H2, PostgreSQL, MySQL, …) jobol adds the table's primary key (or, without one, its smallest unique index) to the cursor's `SELECT`, out of the program's sight, and changes `WHERE CURRENT OF c` to `WHERE key = ` the fetched row's key. The `SET` can be anything the database accepts, and the columns need not be in the cursor's select list. A table with neither key nor unique index gets -510, and so does a cursor whose query is not a plain `SELECT` (`SELECT DISTINCT`, `WITH`, `VALUES`). If the row was deleted since the `FETCH`, or an earlier positioned `UPDATE` changed its key, the statement gets -508.
 - **`WHENEVER SQLERROR | SQLWARNING | NOT FOUND CONTINUE | GO TO paragraph`** applies to the statements after it in the source text, whatever order they run in, as DB2's precompiler does.
 - **`COMMIT [WORK]`, `ROLLBACK [WORK]`.** A run commits when it ends normally (`STOP RUN`, or the main program ending) and rolls back when it fails.
 - `BEGIN`/`END DECLARE SECTION` and `DECLARE … TABLE` are accepted with no effect.
-- **Not yet:** positioned `UPDATE`/`DELETE … WHERE CURRENT OF`, `CONNECT`, dynamic SQL (`PREPARE`, `EXECUTE`, `SQLDA`, cursors over prepared statements), multi-row `FETCH`, host variables in tables (`OCCURS`) and indicator arrays for host structures. jobol says so when a program uses them.
+- **Not yet:** `CONNECT`, dynamic SQL (`PREPARE`, `EXECUTE`, `SQLDA`, cursors over prepared statements), multi-row `FETCH`, host variables in tables (`OCCURS`) and indicator arrays for host structures. jobol says so when a program uses them.
 
 ## Compiler switches
 
@@ -164,7 +167,7 @@ Candidates for further switches (not implemented):
 | `SCREEN SECTION`, function keys, `CRT STATUS` | Only the positional `DISPLAY`/`ACCEPT … AT` forms |
 | `RECURSIVE` programs, `LOCAL-STORAGE` | `LOCAL-STORAGE` is treated as `WORKING-STORAGE`; a program must not CALL itself |
 | `COMP-1`, `COMP-2` | Floating point |
-| `EXEC SQL … WHERE CURRENT OF`, `CONNECT` and dynamic SQL | See [Embedded SQL](#embedded-sql) |
+| `EXEC SQL CONNECT` and dynamic SQL | See [Embedded SQL](#embedded-sql) |
 | `EXEC CICS`, `EXEC DLI` | Transaction-monitor code needs a different approach entirely |
 | Report Writer (`RD`, `GENERATE`) | |
 | Pointers, `ADDRESS OF`, `SET ADDRESS` | |
