@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Embedded SQL: COBOL programs with `EXEC SQL` run against any database with a JDBC driver.
 
 - **Embedded SQL:** `EXEC SQL … END-EXEC` over JDBC, for any database with a driver. `SELECT … INTO`, `INSERT`, `UPDATE`, `DELETE` and other statements; host variables, host structures, `VARCHAR` groups and indicator variables; `INCLUDE SQLCA` (DB2's layout) and `INCLUDE member`; `SQLCODE` with DB2's codes for the common conditions, `SQLSTATE`, `SQLERRD(3)`; `WHENEVER`; `COMMIT` and `ROLLBACK`, with a commit when a run ends and a rollback when it fails. The database comes from `--sql-url`, `JOBOL_SQL_URL`, or a `Connection` or `DataSource` given through `jobol.rt.Sql`. See [docs/language.md](https://github.com/nvlass/jobol/blob/main/docs/language.md#embedded-sql) and [docs/interop.md](https://github.com/nvlass/jobol/blob/main/docs/interop.md#databases-exec-sql).
 - **SQL cursors:** `DECLARE … CURSOR [WITH HOLD]` (in the `DATA DIVISION` or the procedure), `OPEN`, `FETCH … INTO` and `CLOSE`; `SCROLL` cursors with `FETCH PRIOR | FIRST | LAST | CURRENT | ABSOLUTE | RELATIVE`. `COMMIT` closes the cursors not held; -501 and -502 for cursors not open or already open.
 - **Positioned `UPDATE`/`DELETE … WHERE CURRENT OF`:** as written when the driver supports positioned statements (DB2, Derby), otherwise by the table's primary key or unique index, which jobol adds to the cursor's query. -507, -508 and -510.
 - **Drivers and other jars:** `JOBOL_CLASSPATH` adds jars to the launcher's classpath, and `compile --jar … --with lib.jar` bundles a jar's classes into the program's jar.
-- **Build:** the release workflow uses the current major versions of its GitHub Actions.
+- **Build:** the release workflow uses the current major versions of its GitHub Actions. The tests use an in-memory H2 database, and Derby for drivers with positioned statements.
 
 ## 0.1.0
 
