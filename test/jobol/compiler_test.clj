@@ -86,6 +86,17 @@
   (testing "the sequence area may hold any characters"
     (is (= (str (apply str (repeat 9 "\n")) "    DISPLAY \"A\"")
            (preprocess (str/join "\n" (concat (repeat 9 "000100*") ["*/+(>'     display \"A\""]))))))
+  (testing "tabs stop every 8 columns, so tab-indented fixed-format code keeps its comment lines"
+    (is (= "\n     DISPLAY \"A\"" (preprocess "      * COPY X. REPLACE ==A== BY ==B==.\n\t    DISPLAY \"A\""))))
+  (testing "the tab-width switch sets other tab stops"
+    (is (= "    05 A PIC X." (:text (preprocess-source "\t\t     05 A PIC X." {:options {:tab-width 3}}))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"tab-width cannot be 13"
+                          (c/compile-source "" {:options {:tab-width 13}}))))
+  (testing "change tags in columns 1-6 on a third of the lines still mean fixed format"
+    (is (= "\n\n    DISPLAY \"A\"" (preprocess "R2    * COPY X.\n000200* REPLACE.\n000300     DISPLAY \"A\""))))
+  (testing "the format switch overrides the detection"
+    (is (= "000100 DISPLAY \"A\"" (:text (preprocess-source "000100 DISPLAY \"A\"" {:options {:format :free}}))))
+    (is (= "    DISPLAY \"A\"" (:text (preprocess-source "ABCDEF     DISPLAY \"A\"" {:options {:format :fixed}})))))
   (testing "a literal closed in column 72 and continued with a quote holds a doubled quote"
     (is (= (str "    DISPLAY \"" (apply str (repeat 51 "X")) "\"\"C\".\n")
            (preprocess (str "000100     DISPLAY \"" (apply str (repeat 51 "X")) "\"\n000200-    \"\"C\".\n"))))))
@@ -325,6 +336,19 @@
                  (catch clojure.lang.ExceptionInfo e e))]
       (is (str/ends-with? (:file (:origin (ex-data e))) "bad.cpy"))
       (is (= 1 (:line (:origin (ex-data e)))))))
+  (testing "a literal COPY name is a member name: copybook extensions apply"
+    (is (= "B\n" (run-with-books {"BK.cpy" "           DISPLAY \"B\".\n"} [] "    COPY 'BK'."))))
+  (testing "COPY name IN lib: a directory given for lib, else a subdirectory lib"
+    (let [lib (copybook-dir {"BK.cpy" "           DISPLAY \"FROM LIB\".\n"})
+          dir (copybook-dir {})]
+      (.mkdirs (io/file dir "SUB"))
+      (spit (io/file dir "SUB" "BK.cpy") "           DISPLAY \"FROM SUB\".\n")
+      (is (= "FROM LIB\n" (run-capturing (c/compile-source (program [] "    COPY BK IN MYLIB.")
+                                                           {:copy-paths [dir] :copy-libs {"MYLIB" [lib]}}) "")))
+      (is (= "FROM SUB\n" (run-capturing (c/compile-source (program [] "    COPY BK IN SUB.") {:copy-paths [dir]}) "")))))
+  (testing "DB2's DCLGEN members (.dcl) are found by EXEC SQL INCLUDE"
+    (is (= "0\n" (run-with-books {"DCLT.dcl" "       01 DCLT. 05 T-ID PIC 9.\n"}
+                                 ["EXEC SQL INCLUDE DCLT END-EXEC."] "    DISPLAY T-ID."))))
   (testing "recursive COPY is reported"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Recursive COPY"
                           (run-with-books {"a.cpy" "           COPY B.\n" "b.cpy" "           COPY A.\n"} [] "    COPY A.")))))
@@ -1896,3 +1920,23 @@
     (try
       (is (= (positioned-output "+000000000") (run-src positioned-program)))
       (finally (System/clearProperty "jobol.sql.url")))))
+
+(deftest ibm-extensions
+  (testing "hexadecimal literals, in VALUE, condition names and conditions"
+    (is (= "ABC  |12|NULL|HEX\n"
+           (run-src (program ["01 A PIC X(5) VALUE X'414243'." "01 H PIC X(2) VALUE x\"3132\"."
+                              "01 F PIC X VALUE X'00'. 88 F-NULL VALUE X'00'."]
+                             "    DISPLAY A \"|\" H \"|\" WITH NO ADVANCING"
+                             "    IF F-NULL DISPLAY \"NULL|\" WITH NO ADVANCING END-IF"
+                             "    IF A = X'4142432020' DISPLAY \"HEX\" END-IF.")))))
+  (testing "LENGTH OF: the bytes an item takes, wherever a number can go"
+    (is (= "0017 5 4\n02\n01\n0010\n"
+           (run-src (program ["01 G. 05 A PIC X(5). 05 T PIC S9(7) COMP-3 OCCURS 3." "01 N PIC 9(4)." "01 I PIC 99."]
+                             "    MOVE LENGTH OF G TO N"
+                             "    DISPLAY N \" \" LENGTH OF A \" \" LENGTH OF T (2)"
+                             "    PERFORM VARYING I FROM LENGTH OF I BY -1 UNTIL I = 0"
+                             "        DISPLAY I"
+                             "    END-PERFORM"
+                             "    COMPUTE N = LENGTH OF A * 2 DISPLAY N.")))))
+  (testing "a program with an item named LENGTH keeps it"
+    (is (= "7\n" (run-src (program ["01 G. 05 LENGTH PIC 9 VALUE 7."] "    DISPLAY LENGTH OF G."))))))

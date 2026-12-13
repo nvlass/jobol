@@ -30,7 +30,8 @@
 (defn compile-source
   "COBOL source text -> {:class-name .. :bytes .. :warnings .. :programs [{:class-name .. :bytes ..} ..]}
   for the first program; :programs holds every program in the source, the first one included.
-  opts: :file (source path), :copy-paths, :options (compiler switches, see jobol.options)."
+  opts: :file (source path), :copy-paths, :copy-libs ({LIB [dir ..]} for COPY .. IN LIB), :options
+  (compiler switches, see jobol.options)."
   ([src] (compile-source src {}))
   ([src opts]
    (let [options (options/resolve-options (:options opts))
