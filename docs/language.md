@@ -6,8 +6,10 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
 
 - **Fixed format:** sequence area (columns 1–6), indicator (7: `*` and `/` comments, `D` debug lines skipped, `-` continuation of literals), code in 8–72. Text past column 72 is ignored with a warning, unless the file is card-style (sequence numbers in 1–6), where 73–80 is the identification area.
 - **Free format:** `>>SOURCE FORMAT FREE`, or detected automatically; `*>` starts a comment in either format.
+- **Detection:** a file is fixed format when every line has a valid indicator in column 7 and at least half have digits or spaces in columns 1–6 (the rest may hold change tags such as `R2`). The `format` switch (`-f format=fixed|free`) overrides it, for the whole program and its copybooks.
+- **Tabs** stop every 8 columns, as in GnuCOBOL and most editors; `-f tab-width=n` (1–12) sets another width, for source written with other tab stops.
 - **Case:** everything outside literals is uppercased, so `move a to b` works.
-- **`COPY name|"file" [OF|IN library] [SUPPRESS] [REPLACING …]`:** with `==pseudo text==`, words, qualified or subscripted identifiers (`A OF B (1)`) and literals as operands, and `LEADING`/`TRAILING`. Pseudo-text matches word by word: a comma or semicolon followed by a space counts as a space, and text in debugging lines (`D` in column 7) takes part before those lines are dropped. Operands that start or end with a separator, like `:TAG:`, also match inside words (`:TAG:-NAME`). Nested COPY works; recursion is an error. Copybooks are searched in the including file's directory, then each `-I` directory, then `COBCPY`, trying the name as given and with `.cpy`, `.cbl`, `.cob` (either case).
+- **`COPY name|"file" [OF|IN library] [SUPPRESS] [REPLACING …]`:** with `==pseudo text==`, words, qualified or subscripted identifiers (`A OF B (1)`) and literals as operands, and `LEADING`/`TRAILING`. Pseudo-text matches word by word: a comma or semicolon followed by a space counts as a space, and text in debugging lines (`D` in column 7) takes part before those lines are dropped. Operands that start or end with a separator, like `:TAG:`, also match inside words (`:TAG:-NAME`). Nested COPY works; recursion is an error. Copybooks are searched in the including file's directory, then each `-I` directory, then `COBCPY`, trying the name as given and with `.cpy`, `.cbl`, `.cob` and `.dcl` (DB2's DCLGEN output), in either case. A literal name (`COPY 'NAME'`) is tried as written first, then the same way. `COPY name IN library` looks in the directories given for that library (`--copy-lib LIBRARY=dir`, or `:copy-libs {"LIBRARY" [dir]}` from Clojure), or else in a subdirectory `library` of the copybook directories.
 - **`REPLACE … BY … .`**, `REPLACE OFF`, and the COBOL 2002 `REPLACE ALSO` / `REPLACE LAST OFF`. It runs after COPY, so it reaches into copybooks.
 - **Errors and warnings** name the file and line where the text came from, including inside copybooks.
 
@@ -54,8 +56,10 @@ jobol aims at the COBOL found in business programs of the 1980s and 90s (COBOL-8
   | `COMP-5` | Like `COMP`, but truncated only by the binary size (`S9(4) COMP-5` holds −32768…32767) |
 
   A `USAGE` on a group applies to all its items. `COMP-1` and `COMP-2` (floating point) are rejected. Text is stored as Latin-1 bytes.
+- **Hexadecimal literals** (IBM): `X'00FF'` or `X"00FF"`, an alphanumeric literal of the characters with those codes, anywhere a literal can go.
 - **Figurative constants:** `ZERO(S|ES)`, `SPACE(S)`, `HIGH-VALUE(S)`, `LOW-VALUE(S)`, `QUOTE(S)`, and `ALL "literal"`, which repeats the literal to fill the item in `VALUE` and `MOVE`, and to the length of the other operand in comparisons (`MOVE ALL "AB" TO X(5)` gives `ABABA`). `DISPLAY ALL "AB"` shows it once.
 - **`RETURN-CODE`** exists in every program as `S9(4)` unless the program declares it.
+- **`LENGTH OF item`** (IBM) is the number of bytes the item takes, like `FUNCTION LENGTH(item)`, and goes wherever a number can (`MOVE`, `COMPUTE`, `PERFORM … FROM`). In a program that has an item named `LENGTH`, `LENGTH OF G` keeps meaning that item.
 
 ## Procedure division
 
@@ -150,6 +154,8 @@ Some behaviour differs between COBOL compilers. A switch chooses one; the defaul
 
 | Switch | Values | What it changes |
 |---|---|---|
+| `format` | `auto`, `fixed`, `free` | The source format, for the program and its copybooks; `auto` detects it (see [Source format](#source-format)). IBM source is always fixed. |
+| `tab-width` | `8`, or 1–12 | Columns between tab stops in source and copybooks (GnuCOBOL's `-ftab-width`). |
 | `accept` | `truncate-move` (GnuCOBOL), `characters` (IBM) | `ACCEPT` into a numeric `DISPLAY` item. `truncate-move` cuts the input to the item's size, keeping the left part, then moves it as a number: `42` into `9(5)` is `00042`, and `0123456789` into `9(9)` is `012345678`. `characters` stores the characters left-justified with no conversion, as IBM Enterprise COBOL and a strict reading of COBOL-85 do: `42` into `9(5)` is `42   `, which is not valid numeric data. |
 
 Candidates for further switches (not implemented):

@@ -29,7 +29,19 @@
   (let [code (remove str/blank? lines)]
     (and (not-any? #(re-find #"(?i)>>\s*SOURCE\s+(FORMAT\s+)?(IS\s+)?FREE" %) lines)
          (every? #(re-matches #"(?s).{0,6}|.{6}[ *\-/dD$].*" %) code)
-         (>= (* 10 (count (filter #(re-matches #"[0-9 ]{6}([ *\-/dD$].*)?" %) code))) (* 9 (count code))))))
+         (>= (* 2 (count (filter #(re-matches #"[0-9 ]{6}([ *\-/dD$].*)?" %) code))) (count code)))))
+
+(defn- expand-tabs
+  "Tab stops every width columns."
+  [width ^String l]
+  (if (neg? (.indexOf l "\t"))
+    l
+    (let [sb (StringBuilder.)]
+      (doseq [c l]
+        (if (= c \tab)
+          (loop [] (.append sb \space) (when (pos? (mod (.length sb) width)) (recur)))
+          (.append sb c)))
+      (str sb))))
 
 (defn- fixed-line [l]
   (let [l (if (> (count l) 72) (subs l 0 72) l)]
@@ -99,10 +111,10 @@
 
 (defn- normalize-source
   "Returns {:lines [...] :warnings [{:line :message}]}, one output line per source line: comments
-  removed, keywords uppercased."
-  [src]
-  (let [lines (str/split-lines src)]
-    (if (fixed-format? lines)
+  removed, keywords uppercased. format is :fixed, :free or :auto; tabs stop every tab-width columns."
+  [src {:keys [format tab-width]}]
+  (let [lines (mapv (partial expand-tabs tab-width) (str/split-lines src))]
+    (if (case format :fixed true :free false (fixed-format? lines))
       (let [[out literal-warnings] (process-fixed lines)]
         {:lines out :warnings (sort-by :line (concat (column-warnings lines) literal-warnings))})
       {:lines (process-free lines) :warnings []})))
@@ -201,14 +213,19 @@
                           {:name name :lib lib :replacing reps :end end})
       :else (fail origin (str "Unexpected " t " in COPY statement")))))
 
-(def ^:private extensions ["" ".cpy" ".CPY" ".cbl" ".CBL" ".cob" ".COB"])
+(def ^:private extensions ["" ".cpy" ".CPY" ".cbl" ".CBL" ".cob" ".COB" ".dcl" ".DCL"])
 
-(defn- find-copybook [{:keys [name lib sqlca?]} dirs origin]
+(defn- find-copybook
+  "COPY name [IN lib]: name.ext in the copybook dirs, or in the dirs given for lib (by name, any case)
+  or else its subdirectory lib of a copybook dir. A literal name is tried as it is first."
+  [{:keys [name lib sqlca?]} dirs libs origin]
   (let [unquote #(if (literal? %) (subs % 1 (dec (count %))) %)
-        literal-name (literal? name)
-        names (distinct (if literal-name [(unquote name)] [(str/lower-case name) name]))
-        libs (if lib (distinct [(str/lower-case (unquote lib)) (unquote lib)]) [nil])
-        candidates (for [d dirs, l libs, n names, ext (if literal-name [""] extensions)]
+        names (distinct (if (literal? name)
+                          [(unquote name) (str/lower-case (unquote name)) (str/upper-case (unquote name))]
+                          [(str/lower-case name) name]))
+        lib-dirs (when lib (some (fn [[k v]] (when (.equalsIgnoreCase (str k) (unquote lib)) v)) libs))
+        subdirs (if (and lib (not lib-dirs)) (distinct [(str/lower-case (unquote lib)) (unquote lib)]) [nil])
+        candidates (for [d (or lib-dirs dirs), l subdirs, n names, ext extensions]
                      (io/file d (or l "") (str n ext)))]
     (or (first (filter #(.isFile ^java.io.File %) candidates))
         (when sqlca? :sqlca)
@@ -269,10 +286,10 @@
                 stmt (if include
                        {:name include :replacing [] :end (.end m) :sqlca? (= "SQLCA" include)}
                        (parse-copy s (.end m) origin))
-                f (find-copybook stmt (cons (:dir origin) dirs) origin)
+                f (find-copybook stmt (cons (:dir origin) dirs) (:libs opts) origin)
                 path (if (= :sqlca f) "SQLCA" (.getCanonicalPath ^java.io.File f))
                 _ (when (some #{path} stack) (fail origin (str "Recursive COPY of " path)))
-                book (normalize-source (if (= :sqlca f) sqlca (slurp f)))
+                book (if (= :sqlca f) (normalize-source sqlca {:format :fixed :tab-width 8}) (normalize-source (slurp f) (:source opts)))
                 _ (swap! (:warnings opts) into (map #(assoc % :file (str f)) (:warnings book)))
                 book-lines (map-indexed (fn [i t] [t {:file (if (= :sqlca f) "SQLCA" (str f))
                                                       :dir (if (= :sqlca f) (:dir origin) (.getParent ^java.io.File f))
@@ -337,18 +354,20 @@
 (defn preprocess-source
   "Normalizes source, expands COPY, then applies REPLACE. Returns {:text .. :origins [{:file :line :main-line} ...]
   :warnings [{:file :line :message} ...]}, one origin per line of :text.
-  opts: :file (path of the source, for COPY lookup), :copy-paths."
+  opts: :file (path of the source, for COPY lookup), :copy-paths, :copy-libs ({LIB [dir ..]} for
+  COPY .. IN LIB), :options (its :format)."
   ([src] (preprocess-source src {}))
-  ([src {:keys [file copy-paths]}]
+  ([src {:keys [file copy-paths copy-libs options]}]
    (let [dir (if file (or (.getParent (io/file file)) ".") ".")
          env-dirs (some-> (System/getenv "COBCPY") (str/split (re-pattern java.io.File/pathSeparator)))
-         main (normalize-source src)
+         source {:format (:format options :auto) :tab-width (:tab-width options 8)}
+         main (normalize-source src source)
          warnings (atom (mapv #(assoc % :file file) (:warnings main)))
          lines (map-indexed (fn [i t] [t {:file file :dir dir :line (inc i) :main-line (inc i)}])
                             (:lines main))
          out (try
                (expand (vec lines)
-                       {:dirs (concat copy-paths env-dirs) :warnings warnings}
+                       {:dirs (concat copy-paths env-dirs) :libs copy-libs :source source :warnings warnings}
                        (if file [(.getCanonicalPath (io/file file))] []))
                (catch clojure.lang.ExceptionInfo e
                  (throw (ex-info (ex-message e) (assoc (ex-data e) :warnings @warnings) e))))

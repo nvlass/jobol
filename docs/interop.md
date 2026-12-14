@@ -17,7 +17,7 @@ jobol version
 - **`compile --jar out.jar`** writes one runnable jar instead: the programs in the files given, every program they `CALL "NAME"` by literal name that is found as source on the call path (and the programs those call, and so on), and the runtime. `java -jar out.jar` runs the first program. Literal CALL targets that are not found are reported as a warning. Programs CALLed through a data item (`CALL WS-NAME`) cannot be seen at compile time; pass their files explicitly. Anything not in the jar must be on the classpath at run time.
 - **`--with lib.jar`** (repeatable) copies a jar's classes into the `--jar` output, typically a JDBC driver, so the program runs with `java -jar` alone. Driver registrations (`META-INF/services`) from several jars are merged.
 - **`--sql-url url`**, **`--sql-user name`**, **`--sql-password secret`** (for `run`) set the database `EXEC SQL` uses; see [Databases](#databases-exec-sql).
-- **`-I dir`** adds a copybook directory (`COBCPY` is searched too). **`-L dir`** sets where `CALL` looks for source (default: the main file's directory).
+- **`-I dir`** adds a copybook directory (`COBCPY` is searched too); **`--copy-lib NAME=dir`** says where `COPY member IN NAME` looks (repeatable). **`-L dir`** sets where `CALL` looks for source (default: the main file's directory).
 - **`-f switch=value`** sets a compiler switch, for behaviour that differs between COBOL compilers (`-f accept=characters`). It is repeatable, and applies to programs compiled on `CALL` and put in a jar too. The switches are listed in [language.md](language.md#compiler-switches).
 - **`parse`**, **`ast`** and **`expand`** print the parse tree, the AST, and the source after `COPY`/`REPLACE`.
 - **`-Djobol.screen=ansi|line`** overrides the terminal detection for screen I/O.
@@ -44,7 +44,7 @@ jobol version
 | `(cob/virtual-screen)`, `cob/*screen*`, `cob/screen-text`, `cob/screens` | Virtual screens for any run |
 | `cob/*on-eof*` | `:empty` (default) or `:error`: what `ACCEPT` does when input runs out |
 
-Options: `:copy-paths` (copybook directories), `:call-paths` (where `CALL` looks for source), `:with` (more files to load alongside, typically subprograms), `:set` (for `cobol`: values to move in first), `:options` (compiler switches, `{:accept :characters}`; see [language.md](language.md#compiler-switches)). `jobol.compiler/compile-source` and `compile-file` take `:options` too.
+Options: `:copy-paths` (copybook directories), `:copy-libs` (`{"NAME" [dir …]}` for `COPY … IN NAME`), `:call-paths` (where `CALL` looks for source), `:with` (more files to load alongside, typically subprograms), `:set` (for `cobol`: values to move in first), `:options` (compiler switches, `{:accept :characters}`; see [language.md](language.md#compiler-switches)). `jobol.compiler/compile-source` and `compile-file` take `:options` too.
 
 **Console.** `DISPLAY` writes to `*out*` and `ACCEPT` reads lines from `*in*`, so `with-out-str` and `with-in-str` work. Compiler warnings go to `*err*`.
 

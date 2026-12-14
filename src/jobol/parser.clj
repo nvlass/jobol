@@ -9,7 +9,7 @@
 
 (defn- word-regex [keywords]
   (str "(?!(?:" (str/join "|" (sort-by (comp - count) keywords)) ")(?![A-Z0-9-]))"
-       "(?=[A-Z0-9-]*[A-Z])[A-Z0-9]+(?:-+[A-Z0-9]+)*"))
+       "(?=[A-Z0-9-]*[A-Z])[A-Z0-9]+(?:-+[A-Z0-9]+)*(?![\\x22\\x27])"))
 
 (defn- build-grammar [ebnf]
   (let [kws (into #{} (map second) (re-seq keyword-literal ebnf))

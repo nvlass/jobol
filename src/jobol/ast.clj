@@ -7,9 +7,13 @@
 (defn- fold-binary [x more ops]
   (reduce (fn [l [op r]] {:t :bin :op (ops op) :l l :r r}) x (partition 2 more)))
 
-(defn- unquote-lit [s]
-  (let [q (subs s 0 1)]
-    (str/replace (subs s 1 (dec (count s))) (str q q) q)))
+(defn- unquote-lit
+  "The text of a literal; X'4142' (hexadecimal) is the characters with those codes."
+  [s]
+  (if (= \X (first s))
+    (apply str (map #(char (Integer/parseInt (apply str %) 16)) (partition 2 (subs s 2 (dec (count s))))))
+    (let [q (subs s 0 1)]
+      (str/replace (subs s 1 (dec (count s))) (str q q) q))))
 
 (def ^:private figuratives
   {"ZERO" :zero "ZEROS" :zero "ZEROES" :zero

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Towards IBM Enterprise COBOL, from a survey of real IBM code (AWS CardDemo, IBM's samples, the Open Mainframe Project course):
+
+- **Hexadecimal literals** `X'…'` and `X"…"`.
+- **`LENGTH OF item`**, IBM's length special register.
+- **Source:** tabs stop every 8 columns, or as the new `tab-width` switch says; fixed format is detected when half the lines (not 90%) have digits or spaces in columns 1–6, so change tags like `R2` no longer make a file free format; the new `format=auto|fixed|free` switch overrides the detection.
+- **Copybooks:** a literal name (`COPY 'NAME'`) gets the copybook extensions; `.dcl` members (DB2's DCLGEN) are found; `--copy-lib NAME=dir` (or `:copy-libs`) maps `COPY … IN NAME` to directories.
+
 ## 0.2.0
 
 Embedded SQL: COBOL programs with `EXEC SQL` run against any database with a JDBC driver.

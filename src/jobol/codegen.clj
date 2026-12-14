@@ -2158,6 +2158,18 @@
      :by-file (into {} (for [s decls, f (:files (:use s))] [f (secs (:section s))]))
      :by-mode (into {} (for [s decls :let [mode (:mode (:use s))] :when mode] [mode (secs (:section s))]))}))
 
+(defn- length-of-registers
+  "IBM's LENGTH OF x, which parses as an item LENGTH qualified by x, is FUNCTION LENGTH(x) when the
+  program has no item named LENGTH."
+  [d procedure]
+  (if (seq ((:by-name d) "LENGTH"))
+    procedure
+    (walk/postwalk (fn [x]
+                     (if (and (map? x) (= :ref (:t x)) (= "LENGTH" (:name x)) (seq (:quals x)))
+                       {:t :fn :name "LENGTH" :args [(assoc x :name (first (:quals x)) :quals (vec (rest (:quals x))))]}
+                       x))
+                   procedure)))
+
 (defn- gen-procedures
   "body() runs the procedure division: run$(0, none) when it has paragraphs to run."
   [^ClassWriter cw cls d files sorts procedure ancestors sql-decls]
@@ -2478,7 +2490,7 @@
       (.visitMaxs m 0 0)
       (.visitEnd m))
 
-    (gen-procedures cw cls d files sorts (:procedure ast) ancestors (:sql-decls ast))
+    (gen-procedures cw cls d files sorts (length-of-registers d (:procedure ast)) ancestors (:sql-decls ast))
 
     ;; run(): this program starts the run unit, so it is where STOP RUN ends up.
     (let [m (.visitMethod cw (bit-or Opcodes/ACC_PUBLIC Opcodes/ACC_STATIC) "run" "()V" nil nil)
